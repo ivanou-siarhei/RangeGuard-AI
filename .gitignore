@@ -51,9 +51,7 @@ HANDOFF.md
 SKILL.md
 AGENTS.md
 DECISIONS.md
-FEEDBACK.md
 SPEC.md
-SPEC1.md
 
 # One-off migration/patch notes unrelated to runtime source
 PATCHES.md
@@ -62,3 +60,4 @@ INTEGRATION (2).md
 
 # Generated or ad-hoc data snapshots not used by the application
 markets.json
+.opencode

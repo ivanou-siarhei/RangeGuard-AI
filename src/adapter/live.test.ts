@@ -6,7 +6,7 @@ const manager = "0x498581ff718922c3f8e6a244956af099b2652b2b";
 const block = { number: 64240270n, hash: `0x${"ab".repeat(32)}`, timestamp: 1796038411n };
 const info = 65223571353983314542656985172136652716739627591744811075320505451561863412736n;
 const liquidity = 21932717460512n;
-function makeMock(opts: { failPosition?: boolean; mismatch?: boolean; hook?: boolean; reorg?: boolean } = {}) {
+function makeMock(opts: { failPosition?: boolean; mismatch?: boolean; hook?: boolean; reorg?: boolean; feesAvailable?: boolean } = {}) {
   const reads: { blockNumber?: bigint; functionName?: string }[] = [];
   const client = {
     getChainId: vi.fn(async () => 8453),
@@ -22,6 +22,7 @@ function makeMock(opts: { failPosition?: boolean; mismatch?: boolean; hook?: boo
       }
       if (v.functionName === "getPositionLiquidity") return liquidity;
       if (v.functionName === "getPositionInfo") return [opts.mismatch ? liquidity + 1n : liquidity, 0n, 0n];
+      if (v.functionName === "getFeeGrowthInside" && opts.feesAvailable) return [1n << 128n, 1n << 127n];
       if (v.functionName === "getSlot0") return [3230209969646171222445789n, -202161, 512125, 500];
       if (v.functionName === "decimals") return v.address.toLowerCase() === pool.currency0 ? 18 : 6;
       if (v.functionName === "symbol") return v.address.toLowerCase() === pool.currency0 ? "WETH" : "USDC";
@@ -42,6 +43,23 @@ describe("verified live position guards", () => {
     expect(reads.length).toBeGreaterThan(10);
     expect(reads.every(r => r.blockNumber === block.number)).toBe(true);
     expect(snapshot.provenance.every(p => p.source !== "fixture")).toBe(true);
+  });
+  it("calculates fee growth from reads pinned to the same block", async () => {
+    const { client, reads } = makeMock({ feesAvailable: true });
+    const snapshot = await fetchVerifiedLivePosition("3261515", client);
+    expect(snapshot.uncollectedFees0Raw).toBe(liquidity.toString());
+    expect(snapshot.uncollectedFees1Raw).toBe((liquidity / 2n).toString());
+    expect(reads.every(r => r.blockNumber === block.number)).toBe(true);
+  });
+  it("rejects a reused snapshot when the block hash differs", async () => {
+    const { client } = makeMock({ feesAvailable: true });
+    await expect(fetchVerifiedLivePosition("3261515", client, { blockNumber: block.number, blockHash: `0x${"ff".repeat(32)}` })).rejects.toMatchObject({ code: "STALE_OR_INCONSISTENT_SNAPSHOT" });
+  });
+  it("reuses the requested finalized block and verifies its hash", async () => {
+    const { client } = makeMock({ feesAvailable: true });
+    const snapshot = await fetchVerifiedLivePosition("3261515", client, { blockNumber: block.number, blockHash: block.hash as `0x${string}` });
+    expect(snapshot.blockNumber).toBe(block.number.toString());
+    expect(snapshot.blockHash).toBe(block.hash);
   });
   it.each([
     [{ failPosition: true }, "DATA_UNAVAILABLE"],

@@ -7,6 +7,8 @@ import { mintAmounts, prepareInventory, rebalanceLedger } from "./ledger";
 
 // Burn amounts were independently generated using @uniswap/v4-sdk 2.4.7 and v3-sdk TickMath.
 const sdkVectors = [
+  // Base position 3263046 at block 65974178; independently checked against v4 SDK 2.4.7.
+  { lo: -204480, hi: -198240, sqrt: "3135349118009407044765287", liquidity: "2446087244582925", amount0: "12495457766474070826", amount1: "7989567124" },
   { lo: -196200, hi: -194000, sqrt: "4330044500370619067584466", liquidity: "18500000000000000", amount0: "35082656443896979180", amount1: "0" },
   { lo: -196200, hi: -194000, sqrt: "4351747850886286647215203", liquidity: "18500000000000000", amount0: "35082656443896979180", amount1: "0" },
   { lo: -196200, hi: -194000, sqrt: "4593190448267698835014912", liquidity: "18500000000000000", amount0: "17378019309277883321", amount1: "56377529275" },

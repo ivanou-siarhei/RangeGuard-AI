@@ -43,7 +43,7 @@ export async function POST(request: NextRequest) {
       throw new RangeGuardError("INVALID_INPUT", "Question must be a string of at most 2000 characters.", 400);
     }
     const selection = resolveSelector(selector);
-    if (selection.mode === "verified_live") throw new RangeGuardError("NOT_IMPLEMENTED", "Live scenario analysis is disabled until pinned snapshot reuse is implemented.", 501);
+    if (selection.mode === "verified_live" && (!selection.blockNumber || !selection.blockHash)) throw new RangeGuardError("INVALID_INPUT", "Live analysis requires the previously selected block number and hash.", 400);
     const snapshot = await fetchPositionSnapshot(selection);
     const overrides = body.overrides === undefined ? undefined : overrideSchema.parse(body.overrides);
     const parsedOverrides = overrides && ScenarioInputSchema.parse({ ...scenario, ...overrides });

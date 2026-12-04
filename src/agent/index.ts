@@ -8,6 +8,7 @@ import Decimal from "decimal.js";
 import {
   ComparisonReport,
   PositionSnapshot,
+  RangeGuardError,
   RiskMetrics,
   ScenarioInput,
   ScenarioInputSchema,
@@ -58,6 +59,8 @@ function makeRunId(toolName: string, seq: number): string {
   return `tr-${toolName}-${Date.now()}-${seq}-${rand}`;
 }
 
+const costExpressionPattern = () => /\b(?:total\s+)?(?:(rebalance|exit)\s+)?(?:total\s+)?(gas(?:\s+cost)?|swap(?:\s+cost)?|other(?:\s+cost)?|costs?)\s*(?:is|of|=|to)?\s*\$?(\d+(?:\.\d+)?)(?![\d.,e])/gi;
+
 /**
  * Parses a user's natural-language "what-if" question to extract deterministic overrides
  * for horizonDays, feeYieldBpsPerDay, costs, or shocksBps.
@@ -68,13 +71,20 @@ export function parseWhatIfOverridesFromQuestion(
 ): Partial<ScenarioInput> {
   const q = question.toLowerCase();
   const overrides: Partial<ScenarioInput> = {};
+  // Do not partially apply a request when a number would otherwise be misread.
+  const unsupportedCostOrK = /\b(?:(?:gas|swap|other)(?:\s+cost)?|costs?|k|apr)\s*(?:is|of|=|to)?\s*\$?(?:-\d|\d[\d,]*,\d|\d+(?:\.\d+)?e[+-]?\d)/i;
+  const unsupportedTimeOrYield = /(?<![\d.,])(?:-\d+(?:\.\d+)?|\d[\d,]*,\d[\d,]*(?:\.\d+)?|\d+(?:\.\d+)?e[+-]?\d+)\s*(?:bps\b|days?\b|%\s*apr\b)/i;
+  const unsupportedShock = /(?<![\d.,])(?:\d[\d,]*,\d[\d,]*(?:\.\d+)?|\d+(?:\.\d+)?e[+-]?\d+)\s*%\s*shock\b/i;
+  if (unsupportedCostOrK.test(q) || unsupportedTimeOrYield.test(q) || unsupportedShock.test(q)) {
+    throw new RangeGuardError("INVALID_INPUT", "Use non-negative plain decimal values without commas or exponent notation for costs, yields and horizons; set other changes in the scenario inputs.", 400);
+  }
   const kMatch = q.match(/\bk\s*(?:=|is|of)\s*(\d+(?:\.\d+)?)/i);
   if (kMatch && new Decimal(kMatch[1]).gt(0)) {
     overrides.relativeFeeEfficiency = kMatch[1];
   }
 
   // Match horizon days: e.g., "14 days", "30d", "horizon of 21 days"
-  const horizonMatch = q.match(/(\d+)\s*(?:day|days|d\b)/i);
+  const horizonMatch = q.match(/(?<![\d.,+\-e])(\d+(?:\.\d+)?)\s*(?:days?\b|d\b)/i);
   if (horizonMatch) {
     const days = Number(horizonMatch[1]);
     if (days >= 1 && days <= 365) {
@@ -83,9 +93,9 @@ export function parseWhatIfOverridesFromQuestion(
   }
 
   // Match bps/day: e.g., "8.5 bps/day", "10 bps", "yield is 6.2 bps"
-  const bpsDayMatch = q.match(/(\d+(?:\.\d+)?)\s*bps(?:\s*\/\s*day|\s+per\s+day)?/i);
+  const bpsDayMatch = q.match(/(?<![\d.,+\-e])(\d+(?:\.\d+)?)\s*bps(?:\s*\/\s*day|\s+per\s+day)?/i);
   if (bpsDayMatch && !q.includes("shock")) {
-    overrides.feeYieldBpsPerDay = formatDecimalString(bpsDayMatch[1], 4);
+    overrides.feeYieldBpsPerDay = new Decimal(bpsDayMatch[1]).toFixed();
   } else {
     // Match APR %: e.g. "25% apr", "apr of 36.5%"
     const aprMatch =
@@ -97,8 +107,16 @@ export function parseWhatIfOverridesFromQuestion(
     }
   }
 
-  // Match gas or total rebalance cost: e.g. "gas is $15", "cost is $25", "zero cost"
-  if (q.includes("zero cost") || q.includes("free gas") || /\b0\s+cost\b/.test(q)) {
+  // Gas changes one component; a stated total replaces the selected strategy's cost breakdown.
+  const zeroStrategyMatch = q.match(/\b(?:zero|0)\s+(?:costs?\s+(?:for\s+)?(?:the\s+)?(rebalance|exit)|(rebalance|exit)\s+costs?)\b|\b(rebalance|exit)\s+costs?\s*(?:is|are|=|of)?\s*(?:zero|0)\b/i);
+  const zeroStrategy = zeroStrategyMatch?.[1] ?? zeroStrategyMatch?.[2] ?? zeroStrategyMatch?.[3];
+  if (zeroStrategy === "rebalance" || zeroStrategy === "exit") {
+    overrides.cost = {
+      rebalance: { ...baseScenario.cost.rebalance },
+      exit: { ...baseScenario.cost.exit },
+      [zeroStrategy]: { gasQuote: "0", swapQuote: "0", otherQuote: "0", source: "zero_baseline" },
+    };
+  } else if (q.includes("zero cost") || /\b0\s+cost\b/.test(q)) {
     overrides.cost = {
       rebalance: {
         gasQuote: "0",
@@ -113,29 +131,33 @@ export function parseWhatIfOverridesFromQuestion(
         source: "zero_baseline",
       },
     };
+  } else if (/\b(?:free\s+gas|gas\s+(?:is\s+)?free)\b/i.test(q)) {
+    const strategy = /\bexit\s+(?:free\s+gas|gas\s+(?:is\s+)?free)\b|\b(?:free\s+gas|gas\s+(?:is\s+)?free)\s+for\s+(?:the\s+)?exit\b/i.test(q) ? "exit" : "rebalance";
+    overrides.cost = {
+      rebalance: { ...baseScenario.cost.rebalance }, exit: { ...baseScenario.cost.exit },
+      [strategy]: { ...baseScenario.cost[strategy], gasQuote: "0", source: "user_assumption" },
+    };
   } else {
-    const gasMatch = q.match(/(?:gas|cost)\s*(?:is|of|=|to)?\s*\$?(\d+(?:\.\d+)?)/i);
-    if (gasMatch) {
-      const gasVal = formatDecimalString(gasMatch[1], 4);
-      overrides.cost = {
-        rebalance: {
-          ...baseScenario.cost.rebalance,
-          gasQuote: gasVal,
-          source: "user_assumption",
-        },
-        exit: {
-          ...baseScenario.cost.exit,
-        },
-      };
+    const costs = { rebalance: { ...baseScenario.cost.rebalance }, exit: { ...baseScenario.cost.exit } };
+    let matched = false;
+    for (const match of q.matchAll(costExpressionPattern())) {
+      const strategy = match[1] === "exit" ? "exit" : "rebalance";
+      const value = new Decimal(match[3]).toFixed();
+      const component = match[2].startsWith("gas") ? "gasQuote" : match[2].startsWith("swap") ? "swapQuote" : match[2].startsWith("other") ? "otherQuote" : null;
+      costs[strategy] = component
+        ? { ...costs[strategy], [component]: value, source: "user_assumption" }
+        : { gasQuote: "0", swapQuote: "0", otherQuote: value, source: "user_assumption" };
+      matched = true;
     }
+    if (matched) overrides.cost = costs;
   }
 
   // Match symmetric shock e.g. "+/- 20%", "20% shock"
-  const shockPctMatch = q.match(/(\d+(?:\.\d+)?)\s*%\s*shock/i);
+  const shockPctMatch = q.match(/(?<![\d.,e])([+-]?)(\d+(?:\.\d+)?)\s*%\s*shock\b/i);
   if (shockPctMatch) {
-    const bps = new Decimal(shockPctMatch[1]).mul(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber();
+    const bps = new Decimal(shockPctMatch[2]).mul(100).toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber();
     if (bps > 0 && bps <= 9000) {
-      overrides.shocksBps = [-bps, 0, bps];
+      overrides.shocksBps = shockPctMatch[1] === "-" ? [-bps] : shockPctMatch[1] === "+" ? [bps] : [-bps, 0, bps];
     }
   }
 
@@ -233,7 +255,7 @@ export async function runDeterministicAgent(params: {
       tokenId: snapshot.tokenId,
       mode: snapshot.mode ?? "synthetic_fixture",
     },
-    outputSummary: `Synthetic fixture (${sanitizeTokenSymbol(snapshot.token0.symbol)}/${sanitizeTokenSymbol(snapshot.token1.symbol)} fee=${snapshot.fee} hooks=${snapshot.hooks.slice(0, 10)}...)`,
+    outputSummary: `${snapshot.mode === "verified_live" ? `Verified live snapshot at block ${snapshot.blockNumber}` : "Synthetic fixture"} (${sanitizeTokenSymbol(snapshot.token0.symbol)}/${sanitizeTokenSymbol(snapshot.token1.symbol)} fee=${snapshot.fee} hooks=${snapshot.hooks.slice(0, 10)}...)`,
     output: snapshot,
   });
 
@@ -323,9 +345,7 @@ export async function runDeterministicAgent(params: {
   const injectionCheck = detectPromptInjection(snapshot, userQuestion);
 
   // Build epistemic ledger distinguishing OBSERVED, ESTIMATED, ASSUMED, UNKNOWN
-  const epistemicLedger = {
-    observed: [],
-    synthetic: [
+  const snapshotFacts = [
       `Synthetic fixture for chainId ${snapshot.chainId}; no verified block`,
       `Current price P0 = ${finalReport.displayPriceQuotePerBaseP0} ${finalReport.quoteSymbol}/${finalReport.baseSymbol} (tick ${snapshot.tickCurrent})`,
       `Position #${snapshot.tokenId} principal = ${riskMetrics.composition.amount0} ${finalReport.baseSymbol} + ${riskMetrics.composition.amount1} ${finalReport.quoteSymbol} (${finalReport.initialPrincipalQuote} ${finalReport.quoteSymbol})`,
@@ -334,7 +354,12 @@ export async function runDeterministicAgent(params: {
             `Claimable accrued fees = ${finalReport.initialAccruedFeesQuote} ${finalReport.quoteSymbol} (separate from principal)`,
           ]
         : []),
-    ],
+    ];
+  const isLive = snapshot.mode === "verified_live";
+  if (isLive) snapshotFacts[0] = `Pinned Base block ${snapshot.blockNumber}, hash ${snapshot.blockHash}; token amounts and fees are derived from the pinned reads`;
+  const epistemicLedger = {
+    observed: isLive ? [snapshotFacts[0]] : [],
+    synthetic: isLive ? [] : snapshotFacts,
     estimated: [
       ...(finalReport.referenceYield
         ? [
@@ -388,10 +413,16 @@ export async function runDeterministicAgent(params: {
     narrativeLines.push(
       `What-If Override Applied (${t4RunId}): Evaluated horizon = ${effectiveScenario.horizonDays}d, fee yield hypothesis y = ${effectiveScenario.feeYieldBpsPerDay} bps/day, target ticks [${effectiveScenario.rebalanceTickLower}, ${effectiveScenario.rebalanceTickUpper}].`
     );
+    if (mergedOverrides.cost && [...userQuestion.toLowerCase().matchAll(costExpressionPattern())].some((match) => match[2].startsWith("cost"))) {
+      narrativeLines.push("A stated total cost is modeled as 'other' with gas and swap set to zero to avoid double counting; the individual cost components are unknown.");
+    }
+  }
+  else if (/\bwhat\s+if\b/i.test(userQuestion)) {
+    narrativeLines.push("No changes were applied. The requested values may be unsupported or already match the scenario; review the assumptions or use the scenario inputs.");
   }
 
   narrativeLines.push(
-    `1. Synthetic Fixture (${t1RunId}, ${t2RunId}): Position #${snapshot.tokenId} on modeled Base data is currently ${riskMetrics.rangeState} at ${finalReport.displayPriceQuotePerBaseP0} ${finalReport.quoteSymbol}/${finalReport.baseSymbol} (range [${riskMetrics.lowerPriceQuote}, ${riskMetrics.upperPriceQuote}] ${finalReport.quoteSymbol}). Initial principal is ${finalReport.initialPrincipalQuote} ${finalReport.quoteSymbol} and accrued fees are ${finalReport.initialAccruedFeesQuote !== null ? `${finalReport.initialAccruedFeesQuote} ${finalReport.quoteSymbol}` : "UNAVAILABLE (null, not zero)"}.`
+      `1. ${isLive ? `Verified live snapshot at block ${snapshot.blockNumber}` : "Synthetic Fixture"} (${t1RunId}, ${t2RunId}): Position #${snapshot.tokenId} is currently ${riskMetrics.rangeState} at ${finalReport.displayPriceQuotePerBaseP0} ${finalReport.quoteSymbol}/${finalReport.baseSymbol} (range [${riskMetrics.lowerPriceQuote}, ${riskMetrics.upperPriceQuote}] ${finalReport.quoteSymbol}). Initial principal is ${finalReport.initialPrincipalQuote} ${finalReport.quoteSymbol} and accrued fees are ${finalReport.initialAccruedFeesQuote !== null ? `${finalReport.initialAccruedFeesQuote} ${finalReport.quoteSymbol}` : "UNAVAILABLE (null, not zero)"}.`
   );
 
   const thresholds = finalReport.breakEven.map((item) => {
@@ -417,7 +448,7 @@ export async function runDeterministicAgent(params: {
     promptInjectionDetected: injectionCheck.detected,
     promptInjectionNote: injectionCheck.reason,
     appliedOverrides: mergedOverrides,
-    narrative: "Deterministic explanation (AI unavailable). Results are conditional on synthetic inputs and stated assumptions.\n\n" + narrativeLines.join("\n\n"),
+    narrative: `Deterministic explanation (AI unavailable). Results are conditional on ${isLive ? "the pinned snapshot" : "synthetic inputs"} and stated assumptions.\n\n` + narrativeLines.join("\n\n"),
     epistemicLedger,
     missingDataChecklist: finalReport.unresolvedData,
     riskMetrics,
@@ -433,13 +464,13 @@ export async function runRangeGuardAgent(
   const fallback = await runDeterministicAgent(params);
   const apiKey = process.env.OPENAI_API_KEY?.trim();
   if (!apiKey) return { ...fallback, fallbackReason: "OpenAI API key is not configured." };
-  const { createOpenAIProvider, selectToolsWithModel, ModelSelectionError } = await import("./model");
+  const { createModelProvider, selectToolsWithModel, ModelSelectionError } = await import("./model");
   try {
     const snapshot = params.snapshot ?? fallback.toolTrace[0].output as PositionSnapshot;
     const { dispatcher } = await selectToolsWithModel({
       snapshot, scenario: params.scenario, allowedChanges: fallback.appliedOverrides,
       question: fallback.question,
-      provider: createOpenAIProvider(apiKey, process.env.OPENAI_MODEL?.trim() || "gpt-4.1-mini"),
+      provider: createModelProvider(apiKey, process.env.OPENAI_MODEL?.trim() || "gpt-4.1-mini", process.env.BASE_URL),
     });
     const report = dispatcher.finalReport!;
     if (report.scenarioId !== fallback.report.scenarioId) throw new Error("scenario mismatch");

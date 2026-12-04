@@ -58,7 +58,7 @@ export class ToolDispatcher {
   readonly expectedScenario: ScenarioInput;
   private readonly baseScenario: ScenarioInput;
   constructor(readonly selected: PositionSnapshot, baseScenario: ScenarioInput, readonly allowedChanges: Partial<ScenarioInput>) {
-    if (selected.mode !== "synthetic_fixture" || !selected.snapshotId) throw new RangeGuardError("NOT_IMPLEMENTED", "Agent currently supports synthetic fixtures only.", 501);
+    if (!selected.snapshotId || (selected.mode !== "synthetic_fixture" && (selected.mode !== "verified_live" || !selected.blockNumber || !selected.blockHash))) throw new RangeGuardError("INVALID_INPUT", "A validated selected snapshot is required.", 400);
     this.baseScenario = ScenarioInputSchema.parse(baseScenario);
     this.expectedScenario = ScenarioInputSchema.parse({ ...this.baseScenario, ...allowedChanges });
   }
@@ -74,7 +74,7 @@ export class ToolDispatcher {
       input = args; output = this.selected;
       // Contract symbols and metadata are deliberately omitted from model context.
       modelOutput = { snapshotId: this.selected.snapshotId, mode: this.selected.mode, chainId: this.selected.chainId, tokenId: this.selected.tokenId, feesKnown: this.selected.uncollectedFees0Raw !== null && this.selected.uncollectedFees1Raw !== null };
-      summary = `Selected synthetic snapshot ${this.selected.snapshotId}`;
+      summary = `Selected ${this.selected.mode} snapshot ${this.selected.snapshotId}`;
     } else if (name === "calculate_risk") {
       const args = calculateRisk.parse(raw), snapshot = this.snapshots.get(args.snapshotId);
       if (!snapshot) throw new RangeGuardError("INVALID_INPUT", "Snapshot is not available in this run.", 400);

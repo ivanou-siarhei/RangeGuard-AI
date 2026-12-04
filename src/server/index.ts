@@ -19,10 +19,12 @@ const selectorSchema = z.object({
   chainId: z.number().int().positive().optional(),
   tokenId: z.string().regex(/^\d+$/).max(78).optional(),
   mode: modeSchema.optional(),
+  blockNumber: z.string().regex(/^\d+$/).max(20).nullable().optional(),
+  blockHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/).nullable().optional(),
 });
 export const requestSelectorSchema = selectorSchema.extend({ snapshot: selectorSchema.optional() }).superRefine((value, ctx) => {
   if (!value.snapshot) return;
-  for (const key of ["chainId", "tokenId", "mode"] as const) {
+  for (const key of ["chainId", "tokenId", "mode", "blockNumber", "blockHash"] as const) {
     if (value[key] !== undefined && value.snapshot[key] !== undefined && value[key] !== value.snapshot[key]) {
       ctx.addIssue({ code: "custom", message: `Conflicting ${key} values`, path: [key] });
     }
@@ -33,6 +35,8 @@ export function resolveSelector(value: z.infer<typeof requestSelectorSchema>) {
     chainId: value.chainId ?? value.snapshot?.chainId ?? 8453,
     tokenId: value.tokenId ?? value.snapshot?.tokenId ?? "104218",
     mode: value.mode ?? value.snapshot?.mode ?? "synthetic_fixture" as const,
+    blockNumber: value.blockNumber ?? value.snapshot?.blockNumber ?? undefined,
+    blockHash: (value.blockHash ?? value.snapshot?.blockHash ?? undefined) as `0x${string}` | undefined,
   };
 }
 

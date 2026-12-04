@@ -1,6 +1,7 @@
 ﻿import { createPublicClient, encodeAbiParameters, http, keccak256, parseAbi, toHex } from "viem";
 import { base } from "viem/chains";
 import { getPrincipalAmountsRaw, getSqrtRatioAtTick, validateSnapshotConstraints, ZERO_ADDRESS } from "@/core/math";
+import { calculateUncollectedFeeRaw } from "@/core/fees";
 import { PositionSnapshot, RangeGuardError } from "@/core/types";
 import { UNISWAP_V4_POSITION_MANAGER_BASE as PM, UNISWAP_V4_STATE_VIEW_BASE as SV } from "./fixtures";
 
@@ -18,20 +19,24 @@ const stateAbi = parseAbi([
   "function poolManager() view returns (address)",
   "function getSlot0(bytes32) view returns (uint160,int24,uint24,uint24)",
   "function getPositionInfo(bytes32,address,int24,int24,bytes32) view returns (uint128,uint256,uint256)",
+  "function getFeeGrowthInside(bytes32,int24,int24) view returns (uint256,uint256)",
 ]);
 const tokenAbi = parseAbi(["function decimals() view returns (uint8)", "function symbol() view returns (string)"]);
 const poolTypes = [{ type: "address" }, { type: "address" }, { type: "uint24" }, { type: "int24" }, { type: "address" }] as const;
 const int24 = (n: bigint) => Number(BigInt.asIntN(24, n));
 
 const makeClient = () => createPublicClient({ chain: base, transport: http(process.env.BASE_RPC_URL || "https://mainnet.base.org", { timeout: 10000, retryCount: 0 }) });
-export async function fetchVerifiedLivePosition(tokenId: string, suppliedClient?: ReturnType<typeof makeClient>): Promise<PositionSnapshot> {
+export async function fetchVerifiedLivePosition(tokenId: string, suppliedClient?: ReturnType<typeof makeClient>, pin?: { blockNumber: bigint; blockHash: `0x${string}` }): Promise<PositionSnapshot> {
   try {
     const id = BigInt(tokenId);
     if (id <= 0n || id >= (1n << 256n)) throw new RangeGuardError("INVALID_INPUT", "Token ID must be a positive uint256.", 400);
     const client = suppliedClient ?? makeClient();
     if (await client.getChainId() !== base.id) throw new RangeGuardError("DATA_UNAVAILABLE", "RPC is not connected to Base mainnet.", 503);
-    const block = await client.getBlock({ blockTag: "finalized" });
+    const finalized = await client.getBlock({ blockTag: "finalized" });
+    if (pin && (finalized.number === null || pin.blockNumber > finalized.number)) throw new RangeGuardError("STALE_OR_INCONSISTENT_SNAPSHOT", "Requested block is not finalized.", 409);
+    const block = pin ? await client.getBlock({ blockNumber: pin.blockNumber }) : finalized;
     if (block.number === null || !block.hash) throw new RangeGuardError("DATA_UNAVAILABLE", "Finalized block metadata is unavailable.", 503);
+    if (pin && block.hash.toLowerCase() !== pin.blockHash.toLowerCase()) throw new RangeGuardError("STALE_OR_INCONSISTENT_SNAPSHOT", "Requested block hash does not match the RPC.", 409);
     const blockNumber = block.number;
     const [pmCode, svCode, poolCode, pmPoolManager, svPoolManager, owner, position, liquidity] = await Promise.all([
       client.getBytecode({ address: PM, blockNumber }), client.getBytecode({ address: SV, blockNumber }), client.getBytecode({ address: POOL_MANAGER, blockNumber }),
@@ -67,6 +72,13 @@ export async function fetchVerifiedLivePosition(tokenId: string, suppliedClient?
     if (statePosition[0] !== liquidity || !token0Code || token0Code === "0x" || !token1Code || token1Code === "0x" || decimals0 !== 18 || decimals1 !== 6 || symbol0 !== "WETH" || symbol1 !== "USDC" || lpFee !== key.fee || sqrtPriceX96 === 0n || tickCurrent < -887272 || tickCurrent >= 887272 || sqrtPriceX96 < getSqrtRatioAtTick(tickCurrent) || sqrtPriceX96 > getSqrtRatioAtTick(tickCurrent + 1)) {
       throw new RangeGuardError("STALE_OR_INCONSISTENT_SNAPSHOT", "Pool state, liquidity, or token metadata failed validation.", 409);
     }
+    let fees: [bigint, bigint] | null = null;
+    try {
+      const growth = await client.readContract({ address: SV, abi: stateAbi, functionName: "getFeeGrowthInside", args: [poolId, tickLower, tickUpper], blockNumber });
+      fees = [calculateUncollectedFeeRaw(growth[0], statePosition[1], liquidity), calculateUncollectedFeeRaw(growth[1], statePosition[2], liquidity)];
+    } catch {
+      // The position remains useful, but missing or invalid fee inputs stay unknown.
+    }
     const blockAgain = await client.getBlock({ blockNumber });
     if (blockAgain.hash !== block.hash) throw new RangeGuardError("STALE_OR_INCONSISTENT_SNAPSHOT", "Pinned block hash changed during reads.", 409);
     const { amount0Raw, amount1Raw } = getPrincipalAmountsRaw(sqrtPriceX96.toString(), tickLower, tickUpper, liquidity.toString());
@@ -75,20 +87,20 @@ export async function fetchVerifiedLivePosition(tokenId: string, suppliedClient?
     const source = (field: string, label: string) => ({ source: "rpc" as const, blockNumber: blockNumber.toString(), fetchedAt, verified: true, field, quality: "observed" as const, label });
     const snapshot: PositionSnapshot = {
       snapshotId: `live-base-${id}-${blockNumber}`, mode: "verified_live", label: `Verified live Base position #${id}`,
-      description: "Pinned protocol reads; accrued fees are unknown. Principal math has not yet passed G2 parity checks.",
+      description: fees ? "Pinned protocol reads with accrued fees derived from fee growth." : "Pinned protocol reads; accrued fees are unavailable.",
       chainId: base.id, positionManager: PM, tokenId: id.toString(), poolId, blockNumber: blockNumber.toString(), blockHash: block.hash, blockTimestamp: timestamp,
       token0: { address: key.currency0, symbol: symbol0, decimals: decimals0 }, token1: { address: key.currency1, symbol: symbol1, decimals: decimals1 },
       fee: key.fee, tickSpacing: key.tickSpacing, hooks: key.hooks, tickLower, tickUpper, tickCurrent,
       liquidityRaw: liquidity.toString(), sqrtPriceX96: sqrtPriceX96.toString(), principal0Raw: amount0Raw.toString(), principal1Raw: amount1Raw.toString(),
-      uncollectedFees0Raw: null, uncollectedFees1Raw: null, referenceYield: null,
+      uncollectedFees0Raw: fees?.[0].toString() ?? null, uncollectedFees1Raw: fees?.[1].toString() ?? null, referenceYield: null,
       provenance: [
         ...["positionManager", "tokenId", "fee", "tickSpacing", "hooks", "tickLower", "tickUpper", "liquidityRaw"].map(field => source(field, "PositionManager and validated PoolKey")),
         ...["chainId", "blockNumber", "blockHash", "blockTimestamp"].map(field => source(field, "Pinned Base RPC metadata")),
         { source: "derived" as const, blockNumber: blockNumber.toString(), fetchedAt, verified: false, field: "poolId", quality: "estimated" as const, label: "Deterministic hash of the pinned PoolKey, validated against PositionInfo" },
         ...["sqrtPriceX96", "tickCurrent"].map(field => source(field, "StateView slot0")),
         ...["token0", "token1"].map(field => source(field, "Pinned ERC-20 metadata")),
-        ...["principal0Raw", "principal1Raw"].map(field => ({ source: "derived" as const, blockNumber: blockNumber.toString(), fetchedAt, verified: false, field, quality: "estimated" as const, label: "Derived locally; SDK parity not yet verified" })),
-        ...["uncollectedFees0Raw", "uncollectedFees1Raw"].map(field => ({ source: "assumption" as const, blockNumber: blockNumber.toString(), fetchedAt, verified: false, field, quality: "unknown" as const, label: "Fee accounting not implemented" })),
+        ...["principal0Raw", "principal1Raw"].map(field => ({ source: "derived" as const, blockNumber: blockNumber.toString(), fetchedAt, verified: false, field, quality: "estimated" as const, label: "Derived locally; reference SDK vectors tested, not separately verified per snapshot" })),
+        ...["uncollectedFees0Raw", "uncollectedFees1Raw"].map(field => ({ source: fees ? "derived" as const : "assumption" as const, blockNumber: blockNumber.toString(), fetchedAt, verified: false, field, quality: fees ? "estimated" as const : "unknown" as const, label: fees ? "Derived from pinned StateView position and inside fee growth, rounded down" : "Fee growth read or calculation unavailable" })),
       ],
     };
     validateSnapshotConstraints(snapshot);

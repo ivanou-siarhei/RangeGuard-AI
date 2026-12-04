@@ -11,6 +11,8 @@ export async function fetchPositionSnapshot(params: {
   chainId: number;
   tokenId: string;
   mode: "verified_live" | "synthetic_fixture";
+  blockNumber?: string;
+  blockHash?: `0x${string}`;
 }): Promise<PositionSnapshot> {
   const { chainId, tokenId, mode } = params;
 
@@ -36,7 +38,8 @@ export async function fetchPositionSnapshot(params: {
 
   if (mode === "verified_live") {
     const { fetchVerifiedLivePosition } = await import("./live");
-    return fetchVerifiedLivePosition(cleanTokenId);
+    if ((params.blockNumber === undefined) !== (params.blockHash === undefined)) throw new RangeGuardError("INVALID_INPUT", "Both block number and hash are required.", 400);
+    return fetchVerifiedLivePosition(cleanTokenId, undefined, params.blockNumber !== undefined && params.blockHash ? { blockNumber: BigInt(params.blockNumber), blockHash: params.blockHash } : undefined);
   }
 
   if (mode === "synthetic_fixture") {

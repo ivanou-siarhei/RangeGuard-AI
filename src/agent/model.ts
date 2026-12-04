@@ -13,7 +13,7 @@ const properties = {
 };
 const changeProperties = Object.fromEntries(Object.entries(properties).map(([key, value]) => [key, nullable(value)]));
 export const READ_ONLY_TOOLS = [
-  { type: "function", name: "get_position", description: "Read only the selected synthetic position.", strict: true, parameters: objectSchema({ chainId: { type: "integer" }, tokenId: { type: "string" }, mode: { type: "string", enum: ["synthetic_fixture", "verified_live"] } }) },
+  { type: "function", name: "get_position", description: "Read only the selected position snapshot.", strict: true, parameters: objectSchema({ chainId: { type: "integer" }, tokenId: { type: "string" }, mode: { type: "string", enum: ["synthetic_fixture", "verified_live"] } }) },
   { type: "function", name: "calculate_risk", description: "Calculate risk for a snapshot obtained in this run.", strict: true, parameters: objectSchema({ snapshotId: { type: "string" } }) },
   { type: "function", name: "compare_strategies", description: "Compare using the exact selected scenario, not invented inputs.", strict: true, parameters: objectSchema({ snapshotId: { type: "string" }, scenarioInput: objectSchema(properties) }) },
   { type: "function", name: "run_what_if", description: "Recompute a comparison using only the authorized changes. Use null for unchanged fields.", strict: true, parameters: objectSchema({ comparisonId: { type: "string" }, changes: objectSchema(changeProperties) }) },
@@ -43,13 +43,27 @@ async function readLimitedResponse(response: Response): Promise<unknown> {
   const buffer = new Uint8Array(length); let offset = 0; for (const chunk of chunks) { buffer.set(chunk, offset); offset += chunk.length; }
   return JSON.parse(new TextDecoder().decode(buffer));
 }
-export function createOpenAIProvider(apiKey: string, model: string): ModelProvider {
+export function createModelProvider(apiKey: string, model: string, baseUrl?: string): ModelProvider {
   return async ({ input, maxOutputTokens, signal }) => {
+    // Keep credentials on a fixed, provider-specific host; never accept an arbitrary URL.
+    const configuredBase = baseUrl?.trim().replace(/\/$/, "");
+    if (configuredBase && configuredBase !== "https://api.tokenrouter.com/v1") throw new ModelProviderError("Unsupported model provider base URL.");
+    const isTokenRouter = configuredBase === "https://api.tokenrouter.com/v1";
+    const isOpenRouter = !isTokenRouter && apiKey.startsWith("sk-or-");
+    const isOpenAI = !isTokenRouter && apiKey.startsWith("sk-") && !isOpenRouter;
+    const isGroq = !isTokenRouter && apiKey.startsWith("gsk_");
+    if (!isTokenRouter && !isOpenRouter && !isOpenAI && !isGroq) throw new ModelProviderError("Unsupported model API key format.");
+    if (isTokenRouter && !/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._:-]+$/.test(model)) throw new ModelProviderError("TokenRouter model must use a provider/model identifier.");
+    if (isOpenRouter && !/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._:-]+$/.test(model)) throw new ModelProviderError("OpenRouter model must use a provider/model identifier.");
+    if (isOpenAI && !/^[a-zA-Z0-9._:-]+$/.test(model)) throw new ModelProviderError("OpenAI model identifier is invalid for this key.");
+    if (isGroq && !/^[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._:-]+)?$/.test(model)) throw new ModelProviderError("Groq model identifier is invalid for this key.");
+    const endpoint = isTokenRouter ? "https://api.tokenrouter.com/v1/responses" : isOpenRouter ? "https://openrouter.ai/api/v1/responses" : isGroq ? "https://api.groq.com/openai/v1/responses" : "https://api.openai.com/v1/responses";
     let response: Response;
     try {
-      response = await fetch("https://api.openai.com/v1/responses", {
-        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` }, signal,
-        body: JSON.stringify({ model, instructions, input, tools: READ_ONLY_TOOLS, tool_choice: "auto", parallel_tool_calls: false, max_output_tokens: maxOutputTokens, store: false }),
+      response = await fetch(endpoint, {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` }, signal, redirect: "error",
+        // Groq Responses does not support `store`; it does not support stateful conversations.
+        body: JSON.stringify({ model, instructions, input, tools: READ_ONLY_TOOLS, tool_choice: "auto", parallel_tool_calls: false, max_output_tokens: maxOutputTokens, ...(!isGroq ? { store: false } : {}) }),
       });
     } catch {
       throw new ModelProviderError("Model provider could not be reached.");

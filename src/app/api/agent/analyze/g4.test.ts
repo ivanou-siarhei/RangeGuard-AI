@@ -5,7 +5,7 @@ import { evaluateScenarioComparison } from "@/core/math";
 import { ScenarioInputSchema } from "@/core/types";
 import { POST } from "./route";
 
-const fakeKey = "test-key-offline-only";
+const fakeKey = "sk-test-key-offline-only";
 const cost = { gasQuote: "1", swapQuote: "0", otherQuote: "0", source: "user_assumption" };
 const scenario = ScenarioInputSchema.parse({ horizonDays: 7, shocksBps: [0], rebalanceTickLower: -196200, rebalanceTickUpper: -194000, feeYieldBpsPerDay: "5", cost: { rebalance: cost, exit: cost } });
 const question = "What if ETH falls 10% and rebalance costs double?";
@@ -18,6 +18,7 @@ afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 describe("G4 agent HTTP route with offline provider stub", () => {
   it("returns the selected tool chain and deterministic what-if values", async () => {
     vi.stubEnv("OPENAI_API_KEY", fakeKey);
+    vi.stubEnv("OPENAI_MODEL", "gpt-4.1-mini");
     let turn = 0;
     const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
       turn++;
@@ -61,6 +62,7 @@ describe("G4 agent HTTP route with offline provider stub", () => {
 
   it("preserves completed model calls and reports a provider failure without leaking its body", async () => {
     vi.stubEnv("OPENAI_API_KEY", fakeKey);
+    vi.stubEnv("OPENAI_MODEL", "gpt-4.1-mini");
     let turn = 0;
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
       turn++;
@@ -79,6 +81,44 @@ describe("G4 agent HTTP route with offline provider stub", () => {
     expect(JSON.stringify(body)).not.toContain("provider body");
   });
 
+  it("falls back when OpenAI requests an invalid tool schema after a valid call", async () => {
+    vi.stubEnv("OPENAI_API_KEY", fakeKey);
+    vi.stubEnv("OPENAI_MODEL", "gpt-4.1-mini");
+    vi.stubEnv("BASE_URL", "");
+    let turn = 0;
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      turn++;
+      const payload = JSON.parse(String(init.body));
+      const context = JSON.parse(payload.input[0].content);
+      if (turn === 1) return Response.json(response([call("get_position", context.selector, "call_1")]));
+      const last = payload.input.at(-1);
+      expect(last.type).toBe("function_call_output");
+      expect(last.call_id).toBe("call_1");
+      const data = JSON.parse(last.output);
+      return Response.json(response([call("calculate_risk", { snapshotId: data.snapshotId, injected: true }, "call_2")]));
+    }));
+    const res = await POST(request({ mode: "synthetic_fixture", tokenId: "104218", scenario, question }));
+    const body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body.engineMode).toBe("deterministic_templated_core");
+    expect(body.attemptedModelTrace.map((step: { toolName: string }) => step.toolName)).toEqual(["get_position"]);
+    expect(body.toolTrace.every((step: { selectionSource: string }) => step.selectionSource === "deterministic")).toBe(true);
+    expect(body.fallbackReason).toContain("validation");
+    expect(JSON.stringify(body)).not.toContain(fakeKey);
+  });
+
+  it("preserves unknown fees and returns no invented all-in results in fallback", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "");
+    const res = await POST(request({ mode: "synthetic_fixture", tokenId: "112055", scenario: { ...scenario, rebalanceTickUpper: -193800 } }));
+    const body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body.engineMode).toBe("deterministic_templated_core");
+    expect(body.report.status).toBe("INSUFFICIENT_DATA");
+    expect(body.report.initialAccruedFeesQuote).toBeNull();
+    expect(body.report.results).toEqual([]);
+    expect(body.report.breakEven).toEqual([]);
+  });
+
   it("rejects oversized requests and unknown override fields before calling the provider", async () => {
     vi.stubEnv("OPENAI_API_KEY", fakeKey);
     const fetchMock = vi.fn();
@@ -87,6 +127,9 @@ describe("G4 agent HTTP route with offline provider stub", () => {
     expect(oversized.status).toBe(413);
     const invalid = await POST(request({ mode: "synthetic_fixture", scenario, overrides: { unrelated: 1 } }));
     expect(invalid.status).toBe(400);
+    const invalidNumber = await POST(request({ mode: "synthetic_fixture", scenario, question: "What if gas is $1,200 and the horizon is 14 days?" }));
+    expect(invalidNumber.status).toBe(400);
+    expect((await invalidNumber.json()).error).toMatchObject({ code: "INVALID_INPUT", message: expect.stringContaining("plain decimal") });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

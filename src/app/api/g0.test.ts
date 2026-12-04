@@ -3,12 +3,16 @@ import { NextRequest } from "next/server";
 import { POST as scenarios } from "./scenarios/route";
 import { POST as agent } from "./agent/analyze/route";
 import { GET as position } from "./position/route";
+import { GET as health } from "./health/route";
 
 const cost = { gasQuote: "1", swapQuote: "0", otherQuote: "0", source: "user_assumption" };
 const scenario = { horizonDays: 7, shocksBps: [0], rebalanceTickLower: -196200, rebalanceTickUpper: -194000, feeYieldBpsPerDay: "5", cost: { rebalance: cost, exit: cost } };
 const post = (body: unknown) => new NextRequest("http://localhost/api/scenarios", { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
 
 describe("G0 API mode and error handling", () => {
+  it("does not claim the model is unavailable without checking it", async () => {
+    expect((await (await health()).json()).ai).toBe("availability not checked");
+  });
   for (const handler of [scenarios, agent]) {
     it("rejects a live request hidden by a synthetic snapshot", async () => {
       const response = await handler(post({ mode: "verified_live", snapshot: { mode: "synthetic_fixture", tokenId: "104218", chainId: 8453 }, scenario }));
@@ -17,8 +21,8 @@ describe("G0 API mode and error handling", () => {
     });
     it("does not silently re-read live data for scenario analysis", async () => {
       const response = await handler(post({ mode: "verified_live", tokenId: "3261515", scenario }));
-      expect(response.status).toBe(501);
-      expect((await response.json()).error.code).toBe("NOT_IMPLEMENTED");
+      expect(response.status).toBe(400);
+      expect((await response.json()).error.code).toBe("INVALID_INPUT");
     });
     it("rejects invalid inputs and never presents an assumed quote as live", async () => {
       const response = await handler(post({ mode: "synthetic_fixture", scenario: { ...scenario, cost: { ...scenario.cost, rebalance: { ...cost, source: "live_quote" } } } }));

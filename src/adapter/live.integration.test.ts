@@ -15,7 +15,8 @@ describe.skipIf(process.env.RANGEGUARD_LIVE_TEST !== "1")("Base live position in
     expect(comparable(first)).toEqual(comparable(second));
     expect(first.blockNumber).toBe(fixedBlock.number.toString());
     expect(first.poolId).toBe("0x90333bb05c258fe0dddb2840ef66f1a05165aa7dac6815d24e807cc6ebd943a0");
-    expect(first.uncollectedFees0Raw).toBeNull();
+    expect(first.uncollectedFees0Raw).not.toBeNull();
+    expect(first.uncollectedFees1Raw).not.toBeNull();
     // Independently generated once with @uniswap/v4-sdk 2.4.7 / sdk-core 7.22.0.
     // SDK Position.amount0/amount1 use burn rounding (floor) in raw token units.
     expect(first.principal0Raw).toBe("6971802402473207");

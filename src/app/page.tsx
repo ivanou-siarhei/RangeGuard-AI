@@ -84,6 +84,7 @@ export default function RangeGuardPage() {
     code: string;
     message: string;
     httpStatus?: number;
+    source?: "agent";
   } | null>(null);
 
   // Agent state
@@ -96,6 +97,7 @@ export default function RangeGuardPage() {
   const [isRunningAgent, setIsRunningAgent] = useState<boolean>(false);
   const agentRequestVersion = useRef(0);
   const positionRequestVersion = useRef(0);
+  const scenarioRequestVersion = useRef(0);
   const [showToolTraceDrawer, setShowToolTraceDrawer] = useState<boolean>(true);
   const shocksKey = scenario.shocksBps.join(",");
   useEffect(() => setShockDrafts(scenario.shocksBps.map(String)), [shocksKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -107,6 +109,7 @@ export default function RangeGuardPage() {
   // Run deterministic scenario comparison whenever snapshot or scenario changes
   const syncScenarioComparison = useCallback(
     async (snap: PositionSnapshot, scen: ScenarioInput) => {
+      const requestVersion = ++scenarioRequestVersion.current;
       try {
         // Immediate deterministic client-side calculation from shared src/core/math.ts
         const localRisk = calculatePositionRisk(snap);
@@ -116,14 +119,22 @@ export default function RangeGuardPage() {
         ]);
         setReport(localReport);
 
-        // Live snapshot reuse is not implemented for scenario requests.
-        if (snap.mode === "verified_live") return;
-        await fetch("/api/scenarios", {
+        const response = await fetch("/api/scenarios", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ snapshot: snap, scenario: scen }),
         });
+        const data = await response.json();
+        if (requestVersion !== scenarioRequestVersion.current) return;
+        if (!response.ok) throw new Error(data.error?.message ?? "Scenario request failed.");
+        if (snap.mode === "verified_live") {
+          const fields = ["snapshotId", "blockHash", "poolId", "tickLower", "tickUpper", "tickCurrent", "fee", "tickSpacing", "hooks", "liquidityRaw", "sqrtPriceX96", "principal0Raw", "principal1Raw", "uncollectedFees0Raw", "uncollectedFees1Raw"] as const;
+          if (fields.some((field) => data.snapshot[field] !== snap[field]) || JSON.stringify(data.snapshot.token0) !== JSON.stringify(snap.token0) || JSON.stringify(data.snapshot.token1) !== JSON.stringify(snap.token1)) throw new Error("Pinned snapshot does not match the selected position.");
+          setRisk(data.risk);
+          setReport(data.report);
+        }
       } catch (err) {
+        if (requestVersion !== scenarioRequestVersion.current) return;
         if (err instanceof Error) {
           setApiError({
             code: "INVALID_INPUT",
@@ -218,6 +229,7 @@ export default function RangeGuardPage() {
           message:
             data.error?.message ?? "Agent analysis failed with typed error.",
           httpStatus: res.status,
+          source: "agent",
         });
         return;
       }
@@ -238,6 +250,7 @@ export default function RangeGuardPage() {
         code: "AGENT_UNAVAILABLE",
         message:
           err instanceof Error ? err.message : "Failed to contact agent route",
+        source: "agent",
       });
     } finally {
       if (requestVersion === agentRequestVersion.current) setIsRunningAgent(false);
@@ -406,7 +419,7 @@ export default function RangeGuardPage() {
       </header>
 
       {/* Main Content Container */}
-      <div className="bg-amber-950 p-3 text-center text-sm text-amber-100">{mode === "synthetic_fixture" ? "Synthetic fixture demonstration." : "Verified protocol reads on Base; accrued fees are unknown."} Agent mode is shown with each analysis. Yield, k, costs and price paths are assumptions; results are not forecasts or profitability guarantees.</div>
+      <div className="bg-amber-950 p-3 text-center text-sm text-amber-100">{mode === "synthetic_fixture" ? "Synthetic fixture demonstration." : `Verified Base reads pinned to block ${snapshot.blockNumber}; fees ${snapshot.uncollectedFees0Raw === null ? "are unknown" : "are derived from pinned fee growth"}.`} Agent mode is shown with each analysis. Yield, k, costs and price paths are assumptions; results are not forecasts or profitability guarantees.</div>
       <main className="mx-auto max-w-[1440px] space-y-5 px-4 py-5 sm:px-6">
         {/* Typed API / Guardrail Error Banner (Section 7: 5 Stable Error Codes) */}
         {apiError && (
@@ -445,11 +458,11 @@ export default function RangeGuardPage() {
           </div>
         )}
 
-        {mode === "synthetic_fixture" && !apiError && inputsValid && report.breakEven.length > 0 ? (
+        {!apiError && inputsValid && report.breakEven.length > 0 ? (
           <BreakEvenHeroChart report={report} assumedYieldBpsPerDay={scenario.feeYieldBpsPerDay} relativeFeeEfficiency={scenario.relativeFeeEfficiency ?? "1"} horizonDays={scenario.horizonDays} />
         ) : (
           <section className="rounded-lg border border-amber-700 bg-[#11161F] p-5 text-sm text-amber-200">
-            Break-even unavailable: {mode === "verified_live" ? "live scenario analysis is disabled." : apiError || !inputsValid ? "correct the scenario input." : report.recommendation}
+            Break-even unavailable: {apiError || !inputsValid ? "correct the scenario input." : report.recommendation}
           </section>
         )}
 
@@ -618,7 +631,7 @@ export default function RangeGuardPage() {
                     </span>
                     {risk.composition.uncollectedFeesQuote !== null ? (
                       <span className="rounded border border-[#10B981]/30 bg-[#10B981]/10 px-1.5 py-0.5 font-mono-tabular text-[10px] text-[#10B981]">
-                        SYNTHETIC
+                        {mode === "verified_live" ? "DERIVED AT PINNED BLOCK" : "SYNTHETIC"}
                       </span>
                     ) : (
                       <span className="rounded border border-[#64748B]/50 bg-[#171E2B] px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold text-[#94A3B8]">
@@ -643,7 +656,7 @@ export default function RangeGuardPage() {
             </section>
 
             {/* Panel B: Scenario & Cost Assumptions with Epistemic Badges */}
-            {mode === "synthetic_fixture" ? <section className="rounded-lg border border-[#1E293B] bg-[#11161F] p-5">
+            {<section className="rounded-lg border border-[#1E293B] bg-[#11161F] p-5">
               <div className="flex items-center justify-between border-b border-[#1E293B] pb-3">
                 <div className="flex items-center gap-2">
                   <Sliders className="h-4 w-4 text-[#F59E0B]" />
@@ -1002,13 +1015,13 @@ export default function RangeGuardPage() {
                 </div>
 
               </div>
-            </section> : <section className="rounded-lg border border-amber-700 bg-[#11161F] p-5 text-sm text-amber-200">Live scenario analysis is unavailable until pinned snapshot reuse and fee handling are implemented.</section>}
+            </section>}
           </div>
 
           {/* RIGHT COLUMN (7 cols): 3x3 Strategy Comparison Matrix + Agent & Tool-Trace Drawer */}
           <div className="space-y-5 lg:col-span-7">
             {/* Panel C: Deterministic 3x3 Strategy Comparison Table */}
-            {mode === "synthetic_fixture" && !apiError && inputsValid ? <section className="rounded-lg border border-[#1E293B] bg-[#11161F] p-5">
+            {!apiError && inputsValid ? <section className="rounded-lg border border-[#1E293B] bg-[#11161F] p-5">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] pb-3">
                 <div>
                   <h3 className="font-display text-base font-bold text-white">
@@ -1157,7 +1170,7 @@ export default function RangeGuardPage() {
                   {report.recommendation}
                 </p>
               </div>
-            </section> : <section className="rounded-lg border border-amber-700 bg-[#11161F] p-5 text-sm text-amber-200">{mode === "verified_live" ? "Live comparison unavailable: pinned snapshot reuse is not implemented and accrued fees are unknown." : "Comparison unavailable: complete valid scenario inputs."}</section>}
+            </section> : <section className="rounded-lg border border-amber-700 bg-[#11161F] p-5 text-sm text-amber-200">Comparison unavailable: complete valid scenario inputs.</section>}
 
             {/* Panel D: Read-Only Agent What-If Console & Auditable Tool-Trace Drawer (Section 8) */}
             <section className="rounded-lg border border-[#1E293B] bg-[#11161F] p-5">
@@ -1166,7 +1179,7 @@ export default function RangeGuardPage() {
                   <Sparkles className="h-4 w-4 text-[#10B981]" />
                   <div>
                     <h3 className="font-display text-base font-bold text-white">
-                      4. Read-only agent (fixture mode only)
+                      4. Read-only agent
                     </h3>
                     <p className="text-xs text-[#94A3B8]">
                       Restricted to 4 read-only tools:{" "}
@@ -1183,7 +1196,6 @@ export default function RangeGuardPage() {
                 </span>
               </div>
 
-              {mode === "verified_live" && <p className="mt-2 text-xs text-amber-300">Live scenario analysis is unavailable until pinned snapshot reuse is implemented.</p>}
               {/* What-If Query Bar */}
               <div className="mt-4">
                 <label
@@ -1197,7 +1209,12 @@ export default function RangeGuardPage() {
                     id="agent-whatif-input"
                     type="text"
                     value={agentQuestion}
-                    onChange={(e) => setAgentQuestion(e.target.value)}
+                    onChange={(e) => {
+                      setAgentQuestion(e.target.value);
+                      setAgentAnalysis(null);
+                      setApiError((previous) => previous?.source === "agent" ? null : previous);
+                    }}
+                    disabled={isRunningAgent}
                     placeholder="e.g., What if fee yield is 12 bps/day over 14 days?"
                     className="flex-1 rounded border border-[#1E293B] bg-[#0A0D12] px-3 py-2 font-mono-tabular text-xs text-white focus:border-[#3B82F6] focus:outline-none"
                   />
@@ -1206,7 +1223,7 @@ export default function RangeGuardPage() {
                     onClick={() =>
                       handleRunAgent(snapshot, scenario, agentQuestion)
                     }
-                    disabled={isRunningAgent || mode === "verified_live" || !inputsValid || !!apiError}
+                    disabled={isRunningAgent || !inputsValid || (!!apiError && apiError.source !== "agent")}
                     className="inline-flex items-center justify-center gap-1.5 rounded bg-[#3B82F6] px-4 py-2 font-mono-tabular text-xs font-bold text-white hover:bg-[#2563EB] disabled:opacity-50"
                   >
                     <Terminal className="h-3.5 w-3.5" />
@@ -1227,7 +1244,7 @@ export default function RangeGuardPage() {
                     <button
                       key={qPreset}
                       type="button"
-                      disabled={mode === "verified_live" || !inputsValid || !!apiError}
+                      disabled={isRunningAgent || !inputsValid || (!!apiError && apiError.source !== "agent")}
                       onClick={() => {
                         setAgentQuestion(qPreset);
                         void handleRunAgent(snapshot, scenario, qPreset);
@@ -1264,10 +1281,10 @@ export default function RangeGuardPage() {
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                     <div className="rounded border border-[#10B981]/30 bg-[#0A0D12] p-3">
                       <span className="font-mono-tabular text-[10px] font-bold uppercase text-[#10B981]">
-                        ● SYNTHETIC (Example Data)
+                        {mode === "verified_live" ? "● OBSERVED (Pinned Block)" : "● SYNTHETIC (Example Data)"}
                       </span>
                       <ul className="mt-1.5 space-y-1 text-[11px] text-[#94A3B8]">
-                        {agentAnalysis.epistemicLedger.synthetic.map((item) => (
+                        {(mode === "verified_live" ? agentAnalysis.epistemicLedger.observed : agentAnalysis.epistemicLedger.synthetic).map((item) => (
                           <li key={item}>• {item}</li>
                         ))}
                       </ul>
