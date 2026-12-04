@@ -13,9 +13,66 @@ const response = (output: unknown[]) => ({ status: "completed", output, usage: {
 const call = (name: string, args: unknown, id: string) => ({ type: "function_call", name, call_id: id, arguments: JSON.stringify(args) });
 const request = (body: unknown) => new NextRequest("http://localhost/api/agent/analyze", { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
 
-afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe("G4 agent HTTP route with offline provider stub", () => {
+  it("uses the AI credential pair for TokenRouter without leaking it", async () => {
+    vi.stubEnv("AI_API_KEY", "configured-tokenrouter-secret");
+    vi.stubEnv("AI_MODEL", "deepseek/deepseek-v3.2");
+    vi.stubEnv("OPENAI_API_KEY", "sk-unrelated");
+    vi.stubEnv("OPENAI_MODEL", "gpt-4.1-mini");
+    vi.stubEnv("BASE_URL", "https://api.tokenrouter.com/v1");
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response("secret provider response", { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const response = await POST(request({ mode: "synthetic_fixture", tokenId: "104218", scenario, question }));
+    const body = await response.json();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("https://api.tokenrouter.com/v1/responses");
+    expect(new Headers(init.headers).get("authorization")).toBe("Bearer configured-tokenrouter-secret");
+    expect(JSON.parse(String(init.body)).model).toBe("deepseek/deepseek-v3.2");
+    expect(body.engineMode).toBe("deterministic_templated_core");
+    expect(JSON.stringify(body)).not.toContain("configured-tokenrouter-secret");
+    expect(JSON.stringify(body)).not.toContain("secret provider response");
+  });
+  it("does not mix AI credentials with an unrelated OpenAI model", async () => {
+    vi.stubEnv("AI_API_KEY", "tokenrouter-secret");
+    vi.stubEnv("AI_MODEL", "");
+    vi.stubEnv("OPENAI_MODEL", "gpt-4.1-mini");
+    vi.stubEnv("BASE_URL", "https://api.tokenrouter.com/v1");
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const body = await (await POST(request({ mode: "synthetic_fixture", tokenId: "104218", scenario, question }))).json();
+    expect(body.fallbackReason).toBe("Model ID is not configured for the selected provider.");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it("falls back after the total deadline while preserving four completed model calls", async () => {
+    await import("@/agent/model");
+    vi.useFakeTimers();
+    vi.stubEnv("OPENAI_API_KEY", fakeKey);
+    vi.stubEnv("OPENAI_MODEL", "gpt-4.1-mini");
+    vi.stubEnv("BASE_URL", "");
+    let turn = 0;
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      turn++;
+      const payload = JSON.parse(String(init.body));
+      const context = JSON.parse(payload.input[0].content);
+      const last = payload.input.at(-1);
+      const prior = last.output ? JSON.parse(last.output) : {};
+      if (turn === 1) return Response.json(response([call("get_position", context.selector, "call_1")]));
+      if (turn === 2) return Response.json(response([call("calculate_risk", { snapshotId: prior.snapshotId }, "call_2")]));
+      if (turn === 3) return Response.json(response([call("compare_strategies", { snapshotId: prior.snapshotId, scenarioInput: context.scenario }, "call_3")]));
+      if (turn === 4) return Response.json(response([call("run_what_if", { comparisonId: prior.comparisonId, changes: context.authorizedChanges }, "call_4")]));
+      return new Promise<Response>(() => {});
+    }));
+    const pending = POST(request({ mode: "synthetic_fixture", tokenId: "104218", scenario, question }));
+    await vi.waitFor(() => expect(turn).toBe(5), { timeout: 5000, interval: 5 });
+    await vi.advanceTimersByTimeAsync(30_001);
+    const body = await (await pending).json();
+    expect(body.engineMode).toBe("deterministic_templated_core");
+    expect(body.fallbackReason).toBe("Model request timed out.");
+    expect(body.attemptedModelTrace.map((step: { toolName: string }) => step.toolName)).toEqual(["get_position", "calculate_risk", "compare_strategies", "run_what_if"]);
+  });
   it("returns the selected tool chain and deterministic what-if values", async () => {
     vi.stubEnv("OPENAI_API_KEY", fakeKey);
     vi.stubEnv("OPENAI_MODEL", "gpt-4.1-mini");
@@ -25,7 +82,7 @@ describe("G4 agent HTTP route with offline provider stub", () => {
       expect(_url).toBe("https://api.openai.com/v1/responses");
       expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${fakeKey}`);
       const payload = JSON.parse(String(init.body));
-      expect(payload.parallel_tool_calls).toBe(false);
+      expect(payload.parallel_tool_calls).toBe(true);
       expect(payload.store).toBe(false);
       expect(payload.tools.map((tool: { name: string }) => tool.name)).toEqual(["get_position", "calculate_risk", "compare_strategies", "run_what_if"]);
       const context = JSON.parse(payload.input[0].content);
@@ -33,9 +90,11 @@ describe("G4 agent HTTP route with offline provider stub", () => {
       const prior = last.output ? JSON.parse(last.output) : {};
       let output: unknown[];
       if (turn === 1) output = [call("get_position", context.selector, "call_1")];
-      else if (turn === 2) output = [call("calculate_risk", { snapshotId: prior.snapshotId }, "call_2")];
-      else if (turn === 3) output = [call("compare_strategies", { snapshotId: prior.snapshotId, scenarioInput: context.scenario }, "call_3")];
-      else if (turn === 4) output = [call("run_what_if", { comparisonId: prior.comparisonId, changes: context.authorizedChanges }, "call_4")];
+      else if (turn === 2) output = [call("calculate_risk", { snapshotId: prior.snapshotId }, "call_2"), call("compare_strategies", { snapshotId: prior.snapshotId, scenarioInput: context.scenario }, "call_3")];
+      else if (turn === 3) {
+        expect(payload.input.filter((item: { type: string }) => item.type === "function_call_output").map((item: { call_id: string }) => item.call_id)).toEqual(["call_1", "call_2", "call_3"]);
+        output = [call("run_what_if", { comparisonId: prior.comparisonId, changes: context.authorizedChanges }, "call_4")];
+      }
       else output = [{ type: "message", content: [{ type: "output_text", text: "Guaranteed profit 999999999" }] }];
       return Response.json(response(output));
     });
@@ -57,7 +116,7 @@ describe("G4 agent HTTP route with offline provider stub", () => {
     expect(body.report.comparisonId).toBe(body.comparisonId);
     expect(JSON.stringify(body)).not.toContain("Guaranteed profit 999999999");
     expect(JSON.stringify(body)).not.toContain(fakeKey);
-    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   it("preserves completed model calls and reports a provider failure without leaking its body", async () => {

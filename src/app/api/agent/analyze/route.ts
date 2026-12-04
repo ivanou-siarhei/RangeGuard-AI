@@ -34,6 +34,10 @@ async function limitedJson(request: NextRequest): Promise<unknown> {
 }
 
 export async function POST(request: NextRequest) {
+  const diagnosticRunId = crypto.randomUUID();
+  const started = performance.now();
+  const log = (event: string, fields: Record<string, string | number> = {}) => console.info(JSON.stringify({ component: "agent_route", event, runId: diagnosticRunId, elapsedMs: Math.round(performance.now() - started), ...fields }));
+  log("request_started");
   try {
     const raw: unknown = await limitedJson(request);
     const selector = requestSelectorSchema.parse(raw);
@@ -44,7 +48,9 @@ export async function POST(request: NextRequest) {
     }
     const selection = resolveSelector(selector);
     if (selection.mode === "verified_live" && (!selection.blockNumber || !selection.blockHash)) throw new RangeGuardError("INVALID_INPUT", "Live analysis requires the previously selected block number and hash.", 400);
+    const snapshotStarted = performance.now();
     const snapshot = await fetchPositionSnapshot(selection);
+    log("snapshot_loaded", { durationMs: Math.round(performance.now() - snapshotStarted), mode: snapshot.mode ?? "unknown" });
     const overrides = body.overrides === undefined ? undefined : overrideSchema.parse(body.overrides);
     const parsedOverrides = overrides && ScenarioInputSchema.parse({ ...scenario, ...overrides });
     const explicitOverrides = overrides && parsedOverrides ? Object.fromEntries(Object.keys(overrides).map(key => [key, parsedOverrides[key as keyof typeof parsedOverrides]])) : undefined;
@@ -53,6 +59,7 @@ export async function POST(request: NextRequest) {
       scenario,
       question: typeof body.question === "string" ? body.question : undefined,
       explicitOverrides,
+      diagnosticRunId,
     });
 
     await persistComparisonRecord(
@@ -66,8 +73,10 @@ export async function POST(request: NextRequest) {
       analysis.toolTrace
     );
 
+    log("request_completed", { engineMode: analysis.engineMode });
     return NextResponse.json(analysis);
   } catch (err) {
+    log("request_failed");
     return handleApiError(err);
   }
 }

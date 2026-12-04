@@ -23,7 +23,7 @@ describe("model provider routing", () => {
     expect(payload.max_output_tokens).toBe(100);
     if (isGroq) expect(payload).not.toHaveProperty("store");
     else expect(payload.store).toBe(false);
-    expect(payload.parallel_tool_calls).toBe(false);
+    expect(payload.parallel_tool_calls).toBe(true);
   });
 
   it("routes an explicitly configured TokenRouter key only to the fixed endpoint", async () => {

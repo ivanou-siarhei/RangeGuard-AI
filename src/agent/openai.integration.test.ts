@@ -10,10 +10,26 @@ const cost = { gasQuote: "1", swapQuote: "0", otherQuote: "0", source: "user_ass
 const scenario = ScenarioInputSchema.parse({ horizonDays: 7, shocksBps: [0], rebalanceTickLower: -196200, rebalanceTickUpper: -194000, feeYieldBpsPerDay: "5", cost: { rebalance: cost, exit: cost } });
 
 describe.skipIf(!live)("OpenAI live integration (explicit opt-in; usage may be billed)", () => {
+  it("checks account model access and a minimal Responses request", async () => {
+    config({ path: [".env.local", ".env"], quiet: true });
+    const key = process.env.OPENAI_API_KEY?.trim() ?? "";
+    const model = process.env.OPENAI_MODEL?.trim() ?? "";
+    if (!/^sk-(proj|svcacct)-/.test(key) || !/^[a-zA-Z0-9._:-]+$/.test(model) || process.env.BASE_URL?.trim()) throw new Error("A direct OpenAI key and OpenAI model ID are required; BASE_URL must be empty.");
+    const startModel = performance.now();
+    const access = await fetch(`https://api.openai.com/v1/models/${encodeURIComponent(model)}`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15000), redirect: "error" });
+    console.info(JSON.stringify({ event: "openai_model_access", status: access.status, durationMs: Math.round(performance.now() - startModel) }));
+    expect(access.status).toBe(200);
+    const startResponse = performance.now();
+    const smoke = await fetch("https://api.openai.com/v1/responses", { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" }, body: JSON.stringify({ model, input: "Reply OK.", max_output_tokens: 32, store: false }), signal: AbortSignal.timeout(20000), redirect: "error" });
+    console.info(JSON.stringify({ event: "openai_smoke", status: smoke.status, durationMs: Math.round(performance.now() - startResponse) }));
+    expect(smoke.status).toBe(200);
+    expect((await smoke.json()).status).toBe("completed");
+  }, 40000);
   it("returns genuine tool calls and deterministic what-if results", async () => {
     process.env.DATABASE_URL = "";
     process.env.BASE_URL = "";
     config({ path: [".env.local", ".env"], quiet: true });
+    process.env.AI_API_KEY = "";
     if (!/^sk-(proj|svcacct)-/.test(process.env.OPENAI_API_KEY ?? "") || !/^[a-zA-Z0-9._:-]+$/.test(process.env.OPENAI_MODEL ?? "")) {
       throw new Error("An OpenAI project or service-account key and OpenAI model ID are required.");
     }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fetchPositionSnapshot } from "@/adapter";
 import { ScenarioInputSchema } from "@/core/types";
 import { evaluateScenarioComparison } from "@/core/math";
@@ -13,6 +13,42 @@ const response = (output: unknown[]) => ({ status: "completed", output, usage: {
 const call = (name: string, args: unknown, id: string) => ({ type: "function_call", name, call_id: id, arguments: JSON.stringify(args) });
 
 describe("bounded model tool selection (mock provider, no live API)", () => {
+  it("returns both independent tool outputs in one continuation, including reasoning items", async () => {
+    const snapshot = await fixture();
+    let turn = 0;
+    const provider: ModelProvider = async ({ input }) => {
+      turn++;
+      if (turn === 1) return response([call("get_position", { chainId: 8453, tokenId: "104218", mode: "synthetic_fixture" }, "p")]);
+      if (turn === 2) return response([{ type: "reasoning", id: "reasoning-test" }, call("compare_strategies", { snapshotId: snapshot.snapshotId, scenarioInput: toWireScenario(scenario) }, "c"), call("calculate_risk", { snapshotId: snapshot.snapshotId }, "r")]);
+      expect(input).toContainEqual({ type: "reasoning", id: "reasoning-test" });
+      const outputs = input.filter((item): item is { type: string; call_id: string } => typeof item === "object" && item !== null && "type" in item && item.type === "function_call_output");
+      expect(outputs.map(item => item.call_id)).toEqual(["p", "r", "c"]);
+      return response([{ type: "message", content: [] }]);
+    };
+    const result = await selectToolsWithModel({ snapshot, scenario, allowedChanges: {}, question: "Compare", provider });
+    expect(turn).toBe(3);
+    expect(result.dispatcher.trace.map(step => step.toolName)).toEqual(["get_position", "calculate_risk", "compare_strategies"]);
+    expect(result.dispatcher.finalReport?.toolRunIds).toEqual(result.dispatcher.trace.map(step => step.runId));
+  });
+  it("accepts a slow response within the total budget and logs no question or credentials", async () => {
+    const snapshot = await fixture();
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      let turn = 0;
+      const provider: ModelProvider = async () => {
+        await new Promise(resolve => setTimeout(resolve, 10));
+        turn++;
+        if (turn === 1) return response([call("get_position", { chainId: 8453, tokenId: "104218", mode: "synthetic_fixture" }, "p")]);
+        if (turn === 2) return response([call("calculate_risk", { snapshotId: snapshot.snapshotId }, "r"), call("compare_strategies", { snapshotId: snapshot.snapshotId, scenarioInput: toWireScenario(scenario) }, "c")]);
+        return response([{ type: "message", content: [] }]);
+      };
+      await selectToolsWithModel({ snapshot, scenario, allowedChanges: {}, question: "private-user-text", provider, timeoutMs: 2000 });
+      const records = log.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(records.filter(record => record.event === "model_request_completed")).toHaveLength(3);
+      expect(records.filter(record => record.event === "tool_completed")).toHaveLength(3);
+      expect(JSON.stringify(records)).not.toContain("private-user-text");
+    } finally { log.mockRestore(); }
+  });
   it("selects four validated tools and recalculates authorized changes", async () => {
     const snapshot = await fixture();
     const question = "What if ETH falls 10% and rebalance costs double?";

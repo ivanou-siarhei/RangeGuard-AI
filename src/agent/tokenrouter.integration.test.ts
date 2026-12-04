@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { config, parse } from "dotenv";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { NextRequest } from "next/server";
 import { fetchPositionSnapshot } from "@/adapter";
 import { evaluateScenarioComparison } from "@/core/math";
@@ -14,8 +14,17 @@ describe.skipIf(!live)("TokenRouter live integration (explicit opt-in)", () => {
   it("obtains real tool calls and deterministic what-if numbers through the API", async () => {
     process.env.DATABASE_URL = "";
     config({ path: [".env.local", ".env"], quiet: true });
-    process.env.BASE_URL = parse(readFileSync(".env")).BASE_URL;
-    if (!process.env.OPENAI_API_KEY?.trim() || process.env.OPENAI_MODEL?.trim() !== "deepseek/deepseek-v4.1-flash-1017-free" || process.env.BASE_URL?.trim().replace(/\/$/, "") !== "https://api.tokenrouter.com/v1") throw new Error("Live test requires the catalogued free TokenRouter model and its configured key.");
+    // Vite reserves BASE_URL and may replace it with "/" in test workers.
+    const fileBase = [".env.local", ".env"].filter(existsSync).map(file => parse(readFileSync(file)).BASE_URL).find(Boolean);
+    if (fileBase?.trim().replace(/\/$/, "") === "https://api.tokenrouter.com/v1") process.env.BASE_URL = "https://api.tokenrouter.com/v1";
+    const key = process.env.AI_API_KEY?.trim() || process.env.OPENAI_API_KEY?.trim();
+    const model = process.env.AI_API_KEY?.trim() ? process.env.AI_MODEL?.trim() : process.env.OPENAI_MODEL?.trim();
+    if (!key || model !== "deepseek/deepseek-v4.1-flash-1017-free" || process.env.BASE_URL?.trim().replace(/\/$/, "") !== "https://api.tokenrouter.com/v1") throw new Error(`Live test configuration missing: key=${!!key}, freeModel=${model === "deepseek/deepseek-v4.1-flash-1017-free"}, gateway=${process.env.BASE_URL?.trim().replace(/\/$/, "") === "https://api.tokenrouter.com/v1"}.`);
+    const started = performance.now();
+    const smoke = await fetch("https://api.tokenrouter.com/v1/responses", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${key}` }, body: JSON.stringify({ model, input: "Reply OK.", max_output_tokens: 32, store: false }), redirect: "error", signal: AbortSignal.timeout(20000) });
+    console.info(JSON.stringify({ event: "tokenrouter_smoke", status: smoke.status, durationMs: Math.round(performance.now() - started) }));
+    expect(smoke.status).toBe(200);
+    expect((await smoke.json()).status).toBe("completed");
     const { POST } = await import("@/app/api/agent/analyze/route");
     const request = new NextRequest("http://localhost/api/agent/analyze", {
       method: "POST", headers: { "content-type": "application/json" },
@@ -41,5 +50,5 @@ describe.skipIf(!live)("TokenRouter live integration (explicit opt-in)", () => {
     expect(body.report.breakEven).toEqual(expected.breakEven);
     expect(body.report.toolRunIds).toEqual(body.toolTrace.map((step: { runId: string }) => step.runId));
     console.info("Real TokenRouter model-selected tool trace:", names.join(", "));
-  }, 50_000);
+  }, 100_000);
 });

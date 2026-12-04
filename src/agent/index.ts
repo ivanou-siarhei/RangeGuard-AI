@@ -459,18 +459,23 @@ export async function runDeterministicAgent(params: {
 
 /** The model selects validated tools; all displayed numbers and prose come from deterministic code. */
 export async function runRangeGuardAgent(
-  params: Parameters<typeof runDeterministicAgent>[0]
+  params: Parameters<typeof runDeterministicAgent>[0] & { diagnosticRunId?: string }
 ): Promise<AgentAnalysisResult> {
   const fallback = await runDeterministicAgent(params);
-  const apiKey = process.env.OPENAI_API_KEY?.trim();
-  if (!apiKey) return { ...fallback, fallbackReason: "OpenAI API key is not configured." };
+  const aiKey = process.env.AI_API_KEY?.trim();
+  const apiKey = aiKey || process.env.OPENAI_API_KEY?.trim();
+  if (!apiKey) return { ...fallback, fallbackReason: "Model API key is not configured." };
+  const model = (aiKey ? process.env.AI_MODEL : process.env.OPENAI_MODEL)?.trim();
+  if (!model && process.env.BASE_URL?.trim()) return { ...fallback, fallbackReason: "Model ID is not configured for the selected provider." };
   const { createModelProvider, selectToolsWithModel, ModelSelectionError } = await import("./model");
   try {
     const snapshot = params.snapshot ?? fallback.toolTrace[0].output as PositionSnapshot;
     const { dispatcher } = await selectToolsWithModel({
       snapshot, scenario: params.scenario, allowedChanges: fallback.appliedOverrides,
       question: fallback.question,
-      provider: createModelProvider(apiKey, process.env.OPENAI_MODEL?.trim() || "gpt-4.1-mini", process.env.BASE_URL),
+      diagnosticRunId: params.diagnosticRunId,
+      timeoutMs: process.env.BASE_URL?.trim().replace(/\/$/, "") === "https://api.tokenrouter.com/v1" ? 75_000 : undefined,
+      provider: createModelProvider(apiKey, model || "gpt-4.1-mini", process.env.BASE_URL),
     });
     const report = dispatcher.finalReport!;
     if (report.scenarioId !== fallback.report.scenarioId) throw new Error("scenario mismatch");
