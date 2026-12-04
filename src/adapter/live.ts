@@ -26,6 +26,18 @@ const poolTypes = [{ type: "address" }, { type: "address" }, { type: "uint24" },
 const int24 = (n: bigint) => Number(BigInt.asIntN(24, n));
 
 const makeClient = () => createPublicClient({ chain: base, transport: http(process.env.BASE_RPC_URL || "https://mainnet.base.org", { timeout: 10000, retryCount: 0 }) });
+// Connectivity is not proof that a particular position or protocol read works.
+export async function diagnoseBaseRpc(client: Pick<ReturnType<typeof makeClient>, "getChainId" | "getBlock"> = makeClient()) {
+  let chainId: number;
+  try { chainId = await client.getChainId(); }
+  catch { return { ok: false as const, stage: "chain_id" as const, message: "Base RPC did not answer the chain ID request." }; }
+  if (chainId !== base.id) return { ok: false as const, stage: "wrong_chain" as const, message: "RPC is not connected to Base mainnet." };
+  try {
+    const block = await client.getBlock({ blockTag: "finalized" });
+    if (block.number === null || !block.hash) throw new Error("Missing finalized block metadata");
+    return { ok: true as const, stage: "finalized_block" as const, chainId, blockNumber: block.number.toString(), message: "Base RPC returned finalized block metadata. Position reads have not been tested." };
+  } catch { return { ok: false as const, stage: "finalized_block" as const, message: "Base RPC could not provide finalized block metadata." }; }
+}
 export async function fetchVerifiedLivePosition(tokenId: string, suppliedClient?: ReturnType<typeof makeClient>, pin?: { blockNumber: bigint; blockHash: `0x${string}` }): Promise<PositionSnapshot> {
   try {
     const id = BigInt(tokenId);

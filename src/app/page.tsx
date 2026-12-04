@@ -84,8 +84,11 @@ export default function RangeGuardPage() {
     code: string;
     message: string;
     httpStatus?: number;
-    source?: "agent";
+    source?: "agent" | "position";
   } | null>(null);
+  const [rpcStatus, setRpcStatus] = useState<string | null>(null);
+  const [isCheckingRpc, setIsCheckingRpc] = useState(false);
+  const blockingError = apiError?.source === "position" ? null : apiError;
 
   // Agent state
   const [agentQuestion, setAgentQuestion] = useState<string>(
@@ -98,6 +101,7 @@ export default function RangeGuardPage() {
   const agentRequestVersion = useRef(0);
   const positionRequestVersion = useRef(0);
   const scenarioRequestVersion = useRef(0);
+  const lastFixtureTokenId = useRef(initialSnap.tokenId);
   const [showToolTraceDrawer, setShowToolTraceDrawer] = useState<boolean>(true);
   const shocksKey = scenario.shocksBps.join(",");
   useEffect(() => setShockDrafts(scenario.shocksBps.map(String)), [shocksKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -118,6 +122,9 @@ export default function RangeGuardPage() {
           `tr-compare_strategies-${Date.now()}`,
         ]);
         setReport(localReport);
+
+        // Fixtures and their deterministic calculations do not depend on RPC or API availability.
+        if (snap.mode === "synthetic_fixture") return;
 
         const response = await fetch("/api/scenarios", {
           method: "POST",
@@ -152,25 +159,32 @@ export default function RangeGuardPage() {
     targetMode: "synthetic_fixture" | "verified_live" = mode
   ) {
     const requestVersion = ++positionRequestVersion.current;
+    ++scenarioRequestVersion.current;
     ++agentRequestVersion.current;
     setAgentAnalysis(null);
     setIsRunningAgent(false);
     setIsLoadingPosition(true);
     setApiError(null);
     try {
-      const res = await fetch(
+      const fixture = targetMode === "synthetic_fixture" ? DEMO_FIXTURES.find((item) => item.tokenId === targetTokenId) : undefined;
+      if (targetMode === "synthetic_fixture" && !fixture) {
+        setApiError({ code: "DATA_UNAVAILABLE", message: "Unknown synthetic fixture ID.", source: "position" });
+        return;
+      }
+      const res = targetMode === "verified_live" ? await fetch(
         `/api/position?chainId=8453&tokenId=${encodeURIComponent(
           targetTokenId
         )}&mode=${targetMode}`
-      );
-      const data = await res.json();
+      ) : null;
+      const data = res ? await res.json() : { snapshot: fixture };
       if (requestVersion !== positionRequestVersion.current) return;
-      if (!res.ok || data.error) {
+      if ((res && !res.ok) || data.error) {
         setApiError({
           code: data.error?.code ?? "DATA_UNAVAILABLE",
           message:
-            data.error?.message ?? `Failed with HTTP status ${res.status}`,
-          httpStatus: res.status,
+            data.error?.message ?? `Failed with HTTP status ${res?.status}`,
+          httpStatus: res?.status,
+          source: "position",
         });
         return;
       }
@@ -179,6 +193,7 @@ export default function RangeGuardPage() {
       setSnapshot(loadedSnap);
       setTokenIdInput(loadedSnap.tokenId);
       if (loadedSnap.mode === "verified_live") setLiveTokenIdInput(loadedSnap.tokenId);
+      else lastFixtureTokenId.current = loadedSnap.tokenId;
       setMode(loadedSnap.mode ?? targetMode);
 
       // Default rebalance range centered around current tick (-1100 / +1100 ticks)
@@ -196,10 +211,23 @@ export default function RangeGuardPage() {
         code: "DATA_UNAVAILABLE",
         message:
           err instanceof Error ? err.message : "Network request failed",
+        source: "position",
       });
     } finally {
       if (requestVersion === positionRequestVersion.current) setIsLoadingPosition(false);
     }
+  }
+
+  async function handleRpcDiagnostic() {
+    setIsCheckingRpc(true);
+    setRpcStatus(null);
+    try {
+      const response = await fetch("/api/rpc", { cache: "no-store" });
+      const data = await response.json();
+      setRpcStatus(`${data.message}${data.ok ? ` Block ${data.blockNumber}.` : ""}`);
+    } catch {
+      setRpcStatus("RPC diagnostic endpoint is unavailable. Position reads were not tested.");
+    } finally { setIsCheckingRpc(false); }
   }
 
   // Run the 4-tool read-only agent via /api/agent/analyze
@@ -322,7 +350,7 @@ export default function RangeGuardPage() {
             <div className="flex items-center rounded border border-[#1E293B] bg-[#11161F] p-0.5">
               <button
                 type="button"
-                onClick={() => handleLoadPosition("108904", "synthetic_fixture")}
+                onClick={() => handleLoadPosition(lastFixtureTokenId.current, "synthetic_fixture")}
                 className={`flex items-center gap-1.5 rounded px-2.5 py-1 font-mono-tabular text-[11px] font-semibold transition ${
                   mode === "synthetic_fixture"
                     ? "bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/40"
@@ -368,6 +396,7 @@ export default function RangeGuardPage() {
 
           {/* Right Controls: Position Preset Selector, TokenId Input, Export & Spec */}
           <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={handleRpcDiagnostic} disabled={isCheckingRpc} className="rounded border border-[#1E293B] px-2.5 py-1.5 text-xs text-[#F1F5F9] disabled:opacity-50">{isCheckingRpc ? "Checking RPC…" : "Check Base RPC"}</button>
             {mode === "synthetic_fixture" ? <select
               aria-label="Select Uniswap v4 Position Snapshot or Guardrail Test"
               value={tokenIdInput}
@@ -421,6 +450,7 @@ export default function RangeGuardPage() {
       {/* Main Content Container */}
       <div className="bg-amber-950 p-3 text-center text-sm text-amber-100">{mode === "synthetic_fixture" ? "Synthetic fixture demonstration." : `Verified Base reads pinned to block ${snapshot.blockNumber}; fees ${snapshot.uncollectedFees0Raw === null ? "are unknown" : "are derived from pinned fee growth"}.`} Agent mode is shown with each analysis. Yield, k, costs and price paths are assumptions; results are not forecasts or profitability guarantees.</div>
       <main className="mx-auto max-w-[1440px] space-y-5 px-4 py-5 sm:px-6">
+        {rpcStatus && <p role="status" className="rounded border border-[#1E293B] p-3 text-sm text-[#F1F5F9]">{rpcStatus}</p>}
         {/* Typed API / Guardrail Error Banner (Section 7: 5 Stable Error Codes) */}
         {apiError && (
           <div className="flex items-start justify-between gap-4 rounded-lg border border-[#EF4444]/60 bg-[#EF4444]/10 p-4 text-sm text-[#F1F5F9]">
@@ -437,7 +467,7 @@ export default function RangeGuardPage() {
                     </span>
                   )}
                   <span className="font-mono-tabular text-xs text-[#FCA5A5]">
-                    Recommendation Blocked · Honest Guardrail Enforcement
+                    {apiError.source === "position" ? "Position load failed · Previous snapshot retained" : "Recommendation Blocked · Honest Guardrail Enforcement"}
                   </span>
                 </div>
                 <p className="mt-1.5 text-xs leading-relaxed text-[#FECACA]">
@@ -458,11 +488,11 @@ export default function RangeGuardPage() {
           </div>
         )}
 
-        {!apiError && inputsValid && report.breakEven.length > 0 ? (
+        {!blockingError && inputsValid && report.breakEven.length > 0 ? (
           <BreakEvenHeroChart report={report} assumedYieldBpsPerDay={scenario.feeYieldBpsPerDay} relativeFeeEfficiency={scenario.relativeFeeEfficiency ?? "1"} horizonDays={scenario.horizonDays} />
         ) : (
           <section className="rounded-lg border border-amber-700 bg-[#11161F] p-5 text-sm text-amber-200">
-            Break-even unavailable: {apiError || !inputsValid ? "correct the scenario input." : report.recommendation}
+            Break-even unavailable: {blockingError || !inputsValid ? "correct the scenario input." : report.recommendation}
           </section>
         )}
 
@@ -1021,7 +1051,7 @@ export default function RangeGuardPage() {
           {/* RIGHT COLUMN (7 cols): 3x3 Strategy Comparison Matrix + Agent & Tool-Trace Drawer */}
           <div className="space-y-5 lg:col-span-7">
             {/* Panel C: Deterministic 3x3 Strategy Comparison Table */}
-            {!apiError && inputsValid ? <section className="rounded-lg border border-[#1E293B] bg-[#11161F] p-5">
+            {!blockingError && inputsValid ? <section className="rounded-lg border border-[#1E293B] bg-[#11161F] p-5">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] pb-3">
                 <div>
                   <h3 className="font-display text-base font-bold text-white">
@@ -1223,7 +1253,7 @@ export default function RangeGuardPage() {
                     onClick={() =>
                       handleRunAgent(snapshot, scenario, agentQuestion)
                     }
-                    disabled={isRunningAgent || !inputsValid || (!!apiError && apiError.source !== "agent")}
+                    disabled={isRunningAgent || !inputsValid || (!!blockingError && blockingError.source !== "agent")}
                     className="inline-flex items-center justify-center gap-1.5 rounded bg-[#3B82F6] px-4 py-2 font-mono-tabular text-xs font-bold text-white hover:bg-[#2563EB] disabled:opacity-50"
                   >
                     <Terminal className="h-3.5 w-3.5" />
@@ -1244,7 +1274,7 @@ export default function RangeGuardPage() {
                     <button
                       key={qPreset}
                       type="button"
-                      disabled={isRunningAgent || !inputsValid || (!!apiError && apiError.source !== "agent")}
+                      disabled={isRunningAgent || !inputsValid || (!!blockingError && blockingError.source !== "agent")}
                       onClick={() => {
                         setAgentQuestion(qPreset);
                         void handleRunAgent(snapshot, scenario, qPreset);
@@ -1258,7 +1288,7 @@ export default function RangeGuardPage() {
               </div>
 
               {/* Agent Narrative Output */}
-              {agentAnalysis && inputsValid && !apiError && (
+              {agentAnalysis && inputsValid && !blockingError && (
                 <div className="mt-4 space-y-3">
                   <div className="rounded border border-[#1E293B] bg-[#0A0D12] p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1E293B] pb-2">
