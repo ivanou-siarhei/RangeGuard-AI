@@ -1,0 +1,64 @@
+# Node dependencies
+node_modules/
+
+# Build and production output
+.next/
+*.tsbuildinfo
+next-env.d.ts
+build/
+dist/
+server.js
+
+# Test and coverage output
+coverage/
+*.lcov
+.vitest/
+
+# Logs and caches
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+.cache/
+.parcel-cache/
+.vite/
+
+# Local environment and secrets
+.env*
+!.env.example
+.env.local
+
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor and workspace state
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# AI/agent and tooling state
+.opencode/
+/.agents/skills/
+assets/.aistudio/
+.pnpm-store/
+
+# Handoff and agent workflow documents
+HANDOFF.md
+SKILL.md
+AGENTS.md
+DECISIONS.md
+FEEDBACK.md
+SPEC.md
+SPEC1.md
+
+# One-off migration/patch notes unrelated to runtime source
+PATCHES.md
+INTEGRATION.md
+INTEGRATION (2).md
+
+# Generated or ad-hoc data snapshots not used by the application
+markets.json

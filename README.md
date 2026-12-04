@@ -1,0 +1,39 @@
+# RangeGuard AI
+
+RangeGuard is a work-in-progress, read-only Next.js demonstration. It supports explicitly selected synthetic fixtures and **verified live reads** of standard Base Uniswap v4 WETH/USDC ERC-20 positions without hooks. No wallet, signing, execution, swap quote or transaction preview is provided.
+
+Live position reads use a finalized block and validate the chain, deployment code, PositionManager and StateView PoolManager addresses, position ownership, pool key, tick range, token metadata, pool state and independent liquidity reads. The block hash is checked again after reading. Any required read failure returns an error; fixtures are never substituted. Live accrued fees are unknown (`null`). Live scenario and agent requests are disabled until they can reuse the same snapshot without silently changing blocks.
+
+Synthetic scenarios use raw-unit liquidity math and an explicit token ledger for principal, known accrued fees, costs, swap, mint and leftovers. The swap is an **idealized exchange at the starting pool price**, not a live or executable quote; the fixed swap cost is an assumption. Costs are paid once in the quote token before the swap, rounded up to a raw unit, even when no swap is needed. If the position lacks sufficient quote-token inventory, the comparison returns `INSUFFICIENT_DATA` rather than inventing funding or converting EXIT assets. EXIT holds the withdrawn tokens and earns no future LP fees.
+
+Unknown fees remain `null`: an all-in comparison returns no scenario rows or break-even result. A user may explicitly choose a **principal-only illustration**, which excludes all existing fee claims consistently and is not an all-in wealth comparison. Future fee yield, horizon, costs, price paths and relative fee efficiency `k` are assumptions; `k` defaults to 1 and is never inferred from range width. Known-fee fixture reports show conditional break-even by price shock, not a forecast or profitability guarantee. Unknown-fee principal-only reports retain `INSUFFICIENT_DATA`.
+
+An optional server-side OpenAI Responses tool loop selects from four read-only tools on synthetic fixtures. An independent dispatcher validates the selected fixture, scenario, authorized what-if changes and per-run IDs; limits apply to tool calls, iterations, context/response size and runtime. Output tokens are capped per request; cumulative provider-reported input and output token usage is checked after each response, so a response can cross the cumulative input threshold before processing stops. The application discards model prose and generates financial values and explanations from deterministic code. The trace exposes each completed call's inputs and deterministic output. Without a key, or on provider or validation failure, the UI labels the deterministic fallback and any completed model calls. Calls are initiated by a user action; a configured provider may charge for them. This integration has only been exercised with a mock provider, not a real OpenAI request. What-if language recognition is limited to supported deterministic patterns; verify the applied assumptions.
+
+Break-even uses `Delta(y) = A + yB`, where `A = W_R(0) - W_H(0)` and `B = H/10000 * (k * V0_R * phi_R - V0_H * phi_H)`. It distinguishes `ABOVE_THRESHOLD`, `BELOW_THRESHOLD`, `ALWAYS`, `NEVER` and `TIE`, including ties at boundaries. Classification treats `|A| <= 1e-12` quote units and `|B| <= 1e-18` quote units per bps/day as zero; the zero-coefficient convention is part of the model. Finite thresholds are rechecked against the quote tolerance. Non-finite cases have `null` thresholds, and the chart draws separate points only for finite thresholds within its display scale; larger values remain in the text. Annualization is simple APR (`bps/day * 365 / 100`), without compounding. Pool-wide fee metrics are not used as a position-yield benchmark.
+
+## Run
+
+Requires Node.js and pnpm. Run `pnpm install`, then `pnpm test`, `pnpm typecheck`, `pnpm build`, or `pnpm dev`. Fixture mode requires no RPC, database or LLM credentials. To enable the unverified model integration, set server-only `OPENAI_API_KEY` and optionally `OPENAI_MODEL` (default `gpt-4.1-mini`) in `.env.local`; never expose the key to browser code or share it in chat. Live mode uses `BASE_RPC_URL` if set, otherwise `https://mainnet.base.org`; it never falls back to a fixture. `DATABASE_URL` is optional. Existing databases require a migration to allow null fixture block fields before enabling persistence. See `.env.example`.
+
+The position API uses `synthetic_fixture` and `verified_live`. Synthetic snapshots have null block number and timestamp. Live support is deliberately limited to the actual Base WETH and USDC contracts, static fee, no hooks and nonzero liquidity. `fixtures/base-weth-usdc-snapshots.json` is legacy input and is not used by the fixture adapter.
+
+## Live verification
+
+A real public position, Base token ID **3261515**, was checked at block **64240270**, hash `0xf093f9e4aaf65a552c6bd593001d1eabab334136e9d937795a6316ab61f41272`. Its pool ID was `0x90333bb05c258fe0dddb2840ef66f1a05165aa7dac6815d24e807cc6ebd943a0`; PositionManager liquidity agreed with StateView, two independent RPC providers agreed, and the principal amounts matched the official v4 SDK 2.4.7 and sdk-core 7.22.0 at that block: 6971802402473207 raw WETH and 15032630 raw USDC (burn rounding). For reproduction, the vector has sqrtPriceX96 `3230209969646171222445789`, current tick `-202161`, ticks `[-202500, -201900]`, and position liquidity `21932717460512`. The test checks this recorded SDK vector; the SDK is not installed as a project dependency. The position may later change or be closed; this is not a guarantee of current balances. The discovery event was [Base transaction 0xeab16b...99648](https://basescan.org/tx/0xeab16b4e0786d8c7f8b3d684af76cca0f2ec340fad394158f8a18785e0b99648).
+
+To repeat the opt-in historical integration test in PowerShell:
+
+```powershell
+$env:RANGEGUARD_LIVE_TEST = "1"
+pnpm exec vitest run src/adapter/live.integration.test.ts
+Remove-Item Env:RANGEGUARD_LIVE_TEST
+```
+
+The test requires two external RPCs with historical state and compares their results with the recorded SDK vector. It is skipped by the offline test run; an RPC block-number response alone is not an integration test. Contract and ABI references: [official v4 deployments](https://developers.uniswap.org/docs/protocols/v4/deployments), [position fetching guide](https://developers.uniswap.org/docs/sdks/v4/guides/managing-liquidity/position-fetching), [PositionInfo library](https://github.com/Uniswap/v4-periphery/blob/main/src/libraries/PositionInfoLibrary.sol) and [StateView interface](https://github.com/Uniswap/v4-periphery/blob/main/src/interfaces/IStateView.sol).
+
+The offline economic tests include eleven recorded burn-amount vectors across eight tick ranges and four mint-amount vectors generated with v4 SDK 2.4.7, v3 SDK 3.31.11 and sdk-core 7.22.0. Burn amounts round down and mint requirements round up to raw units. The tests cover token conservation, both swap directions, leftovers, fee handling, quote-token costs, reversed token order, break-even signs and boundaries, threshold recomputation and scenario changes. Ledger entries and threshold strings rounded to at most 100 significant digits are available in the scenario JSON; the UI rounds values further for display.
+
+## Remaining work
+
+G0 fixture checks, the G1 pinned-read integration, G2 accounting tests and G3 conditional break-even checks have been exercised; there has been no clean Git checkout verification. G4 is partial until real provider tool calls and the end-to-end model flow are verified. Live scenarios remain disabled pending pinned snapshot reuse and explicit handling of unknown fees. The full specification test plan and event requirements remain incomplete. `SPEC1.md` is the governing v0.3 specification; the older `SPEC.md` is superseded.
