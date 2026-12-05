@@ -466,7 +466,8 @@ export async function runRangeGuardAgent(
   const apiKey = aiKey || process.env.OPENAI_API_KEY?.trim();
   if (!apiKey) return { ...fallback, fallbackReason: "Model API key is not configured." };
   const model = (aiKey ? process.env.AI_MODEL : process.env.OPENAI_MODEL)?.trim();
-  if (!model && process.env.BASE_URL?.trim()) return { ...fallback, fallbackReason: "Model ID is not configured for the selected provider." };
+  const baseUrl = process.env.OPENAI_BASE_URL?.trim() || process.env.BASE_URL?.trim();
+  if (!model && baseUrl) return { ...fallback, fallbackReason: "Model ID is not configured for the selected provider." };
   const { createModelProvider, selectToolsWithModel, ModelSelectionError } = await import("./model");
   try {
     const snapshot = params.snapshot ?? fallback.toolTrace[0].output as PositionSnapshot;
@@ -474,8 +475,8 @@ export async function runRangeGuardAgent(
       snapshot, scenario: params.scenario, allowedChanges: fallback.appliedOverrides,
       question: fallback.question,
       diagnosticRunId: params.diagnosticRunId,
-      timeoutMs: process.env.BASE_URL?.trim().replace(/\/$/, "") === "https://api.tokenrouter.com/v1" ? 75_000 : undefined,
-      provider: createModelProvider(apiKey, model || "gpt-4.1-mini", process.env.BASE_URL),
+      timeoutMs: baseUrl?.replace(/\/$/, "") === "https://api.tokenrouter.com/v1" ? 75_000 : undefined,
+      provider: createModelProvider(apiKey, model || "gpt-4.1-mini", baseUrl),
     });
     const report = dispatcher.finalReport!;
     if (report.scenarioId !== fallback.report.scenarioId) throw new Error("scenario mismatch");

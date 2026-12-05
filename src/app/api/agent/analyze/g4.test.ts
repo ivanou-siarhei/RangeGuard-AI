@@ -16,6 +16,36 @@ const request = (body: unknown) => new NextRequest("http://localhost/api/agent/a
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe("G4 agent HTTP route with offline provider stub", () => {
+  it("routes OPENAI_BASE_URL and the renamed credential pair to TokenRouter", async () => {
+    vi.stubEnv("AI_API_KEY", "");
+    vi.stubEnv("OPENAI_API_KEY", "configured-tokenrouter-secret");
+    vi.stubEnv("OPENAI_MODEL", "deepseek/deepseek-v4.1-flash-1017-free");
+    vi.stubEnv("OPENAI_BASE_URL", "https://api.tokenrouter.com/v1");
+    vi.stubEnv("BASE_URL", "https://invalid.example/v1");
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response("private upstream body", { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const body = await (await POST(request({ mode: "synthetic_fixture", tokenId: "104218", scenario, question }))).json();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("https://api.tokenrouter.com/v1/responses");
+    expect(new Headers(init.headers).get("authorization")).toBe("Bearer configured-tokenrouter-secret");
+    expect(JSON.parse(String(init.body)).model).toBe("deepseek/deepseek-v4.1-flash-1017-free");
+    expect(body.engineMode).toBe("deterministic_templated_core");
+    expect(JSON.stringify(body)).not.toContain("configured-tokenrouter-secret");
+    expect(JSON.stringify(body)).not.toContain("private upstream body");
+  });
+  it("rejects an unsupported OPENAI_BASE_URL without sending credentials", async () => {
+    vi.stubEnv("AI_API_KEY", "");
+    vi.stubEnv("OPENAI_API_KEY", fakeKey);
+    vi.stubEnv("OPENAI_MODEL", "deepseek/deepseek-v4.1-flash-1017-free");
+    vi.stubEnv("OPENAI_BASE_URL", "https://invalid.example/v1");
+    vi.stubEnv("BASE_URL", "https://api.tokenrouter.com/v1");
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const body = await (await POST(request({ mode: "synthetic_fixture", tokenId: "104218", scenario, question }))).json();
+    expect(body.fallbackReason).toBe("Unsupported model provider base URL.");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
   it("uses the AI credential pair for TokenRouter without leaking it", async () => {
     vi.stubEnv("AI_API_KEY", "configured-tokenrouter-secret");
     vi.stubEnv("AI_MODEL", "deepseek/deepseek-v3.2");

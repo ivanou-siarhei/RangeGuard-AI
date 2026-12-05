@@ -15,11 +15,12 @@ describe.skipIf(!live)("TokenRouter live integration (explicit opt-in)", () => {
     process.env.DATABASE_URL = "";
     config({ path: [".env.local", ".env"], quiet: true });
     // Vite reserves BASE_URL and may replace it with "/" in test workers.
-    const fileBase = [".env.local", ".env"].filter(existsSync).map(file => parse(readFileSync(file)).BASE_URL).find(Boolean);
-    if (fileBase?.trim().replace(/\/$/, "") === "https://api.tokenrouter.com/v1") process.env.BASE_URL = "https://api.tokenrouter.com/v1";
+    const fileBase = [".env.local", ".env"].filter(existsSync).map(file => { const env = parse(readFileSync(file)); return env.OPENAI_BASE_URL || env.BASE_URL; }).find(Boolean);
+    if (fileBase?.trim().replace(/\/$/, "") === "https://api.tokenrouter.com/v1" && !process.env.OPENAI_BASE_URL?.trim()) process.env.BASE_URL = "https://api.tokenrouter.com/v1";
     const key = process.env.AI_API_KEY?.trim() || process.env.OPENAI_API_KEY?.trim();
     const model = process.env.AI_API_KEY?.trim() ? process.env.AI_MODEL?.trim() : process.env.OPENAI_MODEL?.trim();
-    if (!key || model !== "deepseek/deepseek-v4.1-flash-1017-free" || process.env.BASE_URL?.trim().replace(/\/$/, "") !== "https://api.tokenrouter.com/v1") throw new Error(`Live test configuration missing: key=${!!key}, freeModel=${model === "deepseek/deepseek-v4.1-flash-1017-free"}, gateway=${process.env.BASE_URL?.trim().replace(/\/$/, "") === "https://api.tokenrouter.com/v1"}.`);
+    const gateway = (process.env.OPENAI_BASE_URL?.trim() || process.env.BASE_URL?.trim())?.replace(/\/$/, "");
+    if (!key || model !== "deepseek/deepseek-v4.1-flash-1017-free" || gateway !== "https://api.tokenrouter.com/v1") throw new Error(`Live test configuration missing: key=${!!key}, freeModel=${model === "deepseek/deepseek-v4.1-flash-1017-free"}, gateway=${gateway === "https://api.tokenrouter.com/v1"}.`);
     const started = performance.now();
     const smoke = await fetch("https://api.tokenrouter.com/v1/responses", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${key}` }, body: JSON.stringify({ model, input: "Reply OK.", max_output_tokens: 32, store: false }), redirect: "error", signal: AbortSignal.timeout(20000) });
     console.info(JSON.stringify({ event: "tokenrouter_smoke", status: smoke.status, durationMs: Math.round(performance.now() - started) }));

@@ -14,7 +14,7 @@ describe.skipIf(!live)("OpenAI live integration (explicit opt-in; usage may be b
     config({ path: [".env.local", ".env"], quiet: true });
     const key = process.env.OPENAI_API_KEY?.trim() ?? "";
     const model = process.env.OPENAI_MODEL?.trim() ?? "";
-    if (!/^sk-(proj|svcacct)-/.test(key) || !/^[a-zA-Z0-9._:-]+$/.test(model) || process.env.BASE_URL?.trim()) throw new Error("A direct OpenAI key and OpenAI model ID are required; BASE_URL must be empty.");
+    if (!/^sk-(proj|svcacct)-/.test(key) || !/^[a-zA-Z0-9._:-]+$/.test(model) || process.env.OPENAI_BASE_URL?.trim() || process.env.BASE_URL?.trim()) throw new Error("A direct OpenAI key and OpenAI model ID are required; base URL variables must be empty.");
     const startModel = performance.now();
     const access = await fetch(`https://api.openai.com/v1/models/${encodeURIComponent(model)}`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15000), redirect: "error" });
     console.info(JSON.stringify({ event: "openai_model_access", status: access.status, durationMs: Math.round(performance.now() - startModel) }));
@@ -28,6 +28,7 @@ describe.skipIf(!live)("OpenAI live integration (explicit opt-in; usage may be b
   it("returns genuine tool calls and deterministic what-if results", async () => {
     process.env.DATABASE_URL = "";
     process.env.BASE_URL = "";
+    process.env.OPENAI_BASE_URL = "";
     config({ path: [".env.local", ".env"], quiet: true });
     process.env.AI_API_KEY = "";
     if (!/^sk-(proj|svcacct)-/.test(process.env.OPENAI_API_KEY ?? "") || !/^[a-zA-Z0-9._:-]+$/.test(process.env.OPENAI_MODEL ?? "")) {
