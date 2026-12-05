@@ -17,6 +17,17 @@ describe("what-if input parsing", () => {
     expect(changes.horizonDays).toBe(10.5);
     expect(changes.feeYieldBpsPerDay).toBe("8.56789");
   });
+  it("preserves horizon and fee yield when a price shock is also requested", async () => {
+    const snapshot = await fetchPositionSnapshot({ chainId: 8453, tokenId: "104218", mode: "synthetic_fixture" });
+    const result = await runDeterministicAgent({ snapshot, scenario, question: "What if yield is 8.5 bps/day over 14 days with a -10% shock?" });
+    expect(result.appliedOverrides).toMatchObject({ horizonDays: 14, feeYieldBpsPerDay: "8.5", shocksBps: [-1000] });
+    expect(result.narrative).toContain("horizon = 14d");
+    expect(result.narrative).toContain("8.5 bps/day");
+  });
+  it("rejects out-of-range question horizons rather than silently ignoring them", () => {
+    expect(() => parseWhatIfOverridesFromQuestion("What if yield is 8 bps/day over 500 days?", scenario)).toThrow("horizon must");
+    expect(() => parseWhatIfOverridesFromQuestion("What if there is a 100 bps shock?", scenario)).toThrow("shock in bps");
+  });
   it("treats a stated total rebalance cost as a total, not gas plus previous costs", () => {
     const changes = parseWhatIfOverridesFromQuestion("What if total rebalance cost is $25?", scenario);
     expect(changes.cost?.rebalance).toEqual({ gasQuote: "0", swapQuote: "0", otherQuote: "25", source: "user_assumption" });

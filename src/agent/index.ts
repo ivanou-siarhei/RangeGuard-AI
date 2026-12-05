@@ -87,14 +87,16 @@ export function parseWhatIfOverridesFromQuestion(
   const horizonMatch = q.match(/(?<![\d.,+\-e])(\d+(?:\.\d+)?)\s*(?:days?\b|d\b)/i);
   if (horizonMatch) {
     const days = Number(horizonMatch[1]);
-    if (days >= 1 && days <= 365) {
-      overrides.horizonDays = days;
-    }
+    if (days < 1 || days > 365) throw new RangeGuardError("INVALID_INPUT", "Question horizon must be between 1 and 365 days; use scenario inputs for other horizons.", 400);
+    overrides.horizonDays = days;
   }
 
   // Match bps/day: e.g., "8.5 bps/day", "10 bps", "yield is 6.2 bps"
   const bpsDayMatch = q.match(/(?<![\d.,+\-e])(\d+(?:\.\d+)?)\s*bps(?:\s*\/\s*day|\s+per\s+day)?/i);
-  if (bpsDayMatch && !q.includes("shock")) {
+  if (bpsDayMatch && /\bshock\b/.test(q.slice(bpsDayMatch.index! + bpsDayMatch[0].length).trimStart().slice(0, 6))) {
+    throw new RangeGuardError("INVALID_INPUT", "A shock in bps is not supported in questions; use percent shocks or scenario inputs.", 400);
+  }
+  if (bpsDayMatch) {
     overrides.feeYieldBpsPerDay = new Decimal(bpsDayMatch[1]).toFixed();
   } else {
     // Match APR %: e.g. "25% apr", "apr of 36.5%"

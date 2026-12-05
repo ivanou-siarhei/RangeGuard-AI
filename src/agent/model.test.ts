@@ -4,7 +4,7 @@ import { ScenarioInputSchema } from "@/core/types";
 import { evaluateScenarioComparison } from "@/core/math";
 import { parseWhatIfOverridesFromQuestion, runRangeGuardAgent } from "./index";
 import { toWireChanges, toWireScenario, ToolDispatcher } from "./dispatcher";
-import { ModelProvider, ModelSelectionError, selectToolsWithModel } from "./model";
+import { createModelProvider, ModelProvider, ModelSelectionError, selectToolsWithModel } from "./model";
 
 const cost = { gasQuote: "1", swapQuote: "0", otherQuote: "0", source: "user_assumption" };
 const scenario = ScenarioInputSchema.parse({ horizonDays: 7, shocksBps: [0], rebalanceTickLower: -196200, rebalanceTickUpper: -194000, feeYieldBpsPerDay: "5", cost: { rebalance: cost, exit: cost } });
@@ -13,6 +13,42 @@ const response = (output: unknown[]) => ({ status: "completed", output, usage: {
 const call = (name: string, args: unknown, id: string) => ({ type: "function_call", name, call_id: id, arguments: JSON.stringify(args) });
 
 describe("bounded model tool selection (mock provider, no live API)", () => {
+  it.each([
+    ["provider_http", () => new Response(JSON.stringify({ error: { type: "rate_limit_error", code: "rate_limit_exceeded", message: "private response" } }), { status: 429 }), 429],
+    ["incompatible_response", () => new Response("private invalid JSON", { status: 200 }), 200],
+    ["transport", () => { throw new Error("private network details"); }, undefined],
+  ])("logs sanitized %s failures", async (kind, reply, status) => {
+    const snapshot = await fixture();
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async () => reply()));
+    try {
+      await expect(selectToolsWithModel({ snapshot, scenario, allowedChanges: {}, question: "private question", provider: createModelProvider("sk-test-secret", "gpt-4.1-mini") })).rejects.toThrow();
+      const records = log.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(records).toContainEqual(expect.objectContaining({ event: "model_request_failed", failureKind: kind, ...(status ? { httpStatus: status } : {}) }));
+      if (kind === "provider_http") expect(records).toContainEqual(expect.objectContaining({ providerType: "rate_limit_error", providerCode: "rate_limit_exceeded" }));
+      expect(JSON.stringify(records)).not.toMatch(/private|sk-test-secret/);
+    } finally { log.mockRestore(); vi.unstubAllGlobals(); }
+  });
+  it("reports a sanitized Zod response path without logging provider values", async () => {
+    const snapshot = await fixture();
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      await expect(selectToolsWithModel({ snapshot, scenario, allowedChanges: {}, question: "private prompt", provider: async () => ({ status: "completed", output: [], usage: { input_tokens: 1, output_tokens: "private-value" } }) })).rejects.toThrow("response failed validation at usage.output_tokens");
+      const records = log.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(records).toContainEqual(expect.objectContaining({ event: "validation_failed", stage: "response", path: "usage.output_tokens", issueCode: "invalid_type" }));
+      expect(JSON.stringify(records)).not.toContain("private-value");
+      expect(JSON.stringify(records)).not.toContain("private prompt");
+    } finally { log.mockRestore(); }
+  });
+  it("identifies invalid function arguments without disclosing their values", async () => {
+    const snapshot = await fixture();
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      await expect(selectToolsWithModel({ snapshot, scenario, allowedChanges: {}, question: "Compare", provider: async () => response([call("get_position", { chainId: 8453, tokenId: 42, mode: "synthetic_fixture" }, "id")]) })).rejects.toThrow("tool_arguments failed validation at tokenId");
+      const records = log.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(records).toContainEqual(expect.objectContaining({ event: "validation_failed", stage: "tool_arguments", tool: "get_position", path: "tokenId", issueCode: "invalid_type" }));
+    } finally { log.mockRestore(); }
+  });
   it("returns both independent tool outputs in one continuation, including reasoning items", async () => {
     const snapshot = await fixture();
     let turn = 0;

@@ -27,9 +27,12 @@ describe.skipIf(!live)("TokenRouter live integration (explicit opt-in)", () => {
     expect(smoke.status).toBe(200);
     expect((await smoke.json()).status).toBe("completed");
     const { POST } = await import("@/app/api/agent/analyze/route");
+    const simpleResponse = await POST(new NextRequest("http://localhost/api/agent/analyze", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode: "synthetic_fixture", chainId: 8453, tokenId: "104218", scenario, question: "Compare the strategies." }) }));
+    const simple = await simpleResponse.json();
+    console.info(JSON.stringify({ event: "tokenrouter_simple_result", mode: simple.engineMode, fallback: simple.fallbackReason ?? null, modelCalls: simple.attemptedModelTrace?.length ?? simple.toolTrace?.length }));
     const request = new NextRequest("http://localhost/api/agent/analyze", {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ mode: "synthetic_fixture", chainId: 8453, tokenId: "104218", scenario, question: "What if ETH falls 10% and rebalance costs double?" }),
+      body: JSON.stringify({ mode: "synthetic_fixture", chainId: 8453, tokenId: "104218", scenario, question: "What if fee yield is 8.5 bps/day over 14 days?" }),
     });
     const response = await POST(request);
     const body = await response.json();
@@ -43,13 +46,15 @@ describe.skipIf(!live)("TokenRouter live integration (explicit opt-in)", () => {
     expect(names).toContain("compare_strategies");
     expect(names).toContain("run_what_if");
     expect(body.toolTrace.every((step: { selectionSource: string; providerCallId?: string }) => step.selectionSource === "model" && !!step.providerCallId)).toBe(true);
-    expect(body.appliedOverrides.shocksBps).toEqual([-1000]);
-    expect(body.appliedOverrides.cost.rebalance.gasQuote).toBe("2");
+    expect(body.appliedOverrides.horizonDays).toBe(14);
+    expect(body.appliedOverrides.feeYieldBpsPerDay).toBe("8.5");
     const snapshot = await fetchPositionSnapshot({ chainId: 8453, tokenId: "104218", mode: "synthetic_fixture" });
     const expected = evaluateScenarioComparison(snapshot, ScenarioInputSchema.parse({ ...scenario, ...body.appliedOverrides }));
     expect(body.report.results).toEqual(expected.results);
     expect(body.report.breakEven).toEqual(expected.breakEven);
     expect(body.report.toolRunIds).toEqual(body.toolTrace.map((step: { runId: string }) => step.runId));
+    expect(simpleResponse.status).toBe(200);
+    expect(simple.engineMode, `Simple fallback: ${simple.fallbackReason ?? "unknown"}`).toBe("llm_tool_grounded");
     console.info("Real TokenRouter model-selected tool trace:", names.join(", "));
-  }, 100_000);
+  }, 190_000);
 });
