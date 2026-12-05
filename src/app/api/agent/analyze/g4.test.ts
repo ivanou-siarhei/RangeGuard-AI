@@ -175,6 +175,7 @@ describe("G4 agent HTTP route with offline provider stub", () => {
     vi.stubEnv("OPENAI_MODEL", "gpt-4.1-mini");
     vi.stubEnv("BASE_URL", "");
     let turn = 0;
+    let selectedSnapshotId = "";
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
       turn++;
       const payload = JSON.parse(String(init.body));
@@ -182,9 +183,10 @@ describe("G4 agent HTTP route with offline provider stub", () => {
       if (turn === 1) return Response.json(response([call("get_position", context.selector, "call_1")]));
       const last = payload.input.at(-1);
       expect(last.type).toBe("function_call_output");
-      expect(last.call_id).toBe("call_1");
       const data = JSON.parse(last.output);
-      return Response.json(response([call("calculate_risk", { snapshotId: data.snapshotId, injected: true }, "call_2")]));
+      if (turn === 2) { expect(last.call_id).toBe("call_1"); selectedSnapshotId = data.snapshotId; }
+      else { expect(last.call_id).toBe("call_2"); expect(data.error).toBe("INVALID_TOOL_ARGUMENTS"); }
+      return Response.json(response([call("calculate_risk", { snapshotId: selectedSnapshotId, injected: true }, `call_${turn}`)]));
     }));
     const res = await POST(request({ mode: "synthetic_fixture", tokenId: "104218", scenario, question }));
     const body = await res.json();

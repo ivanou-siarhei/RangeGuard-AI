@@ -4,7 +4,7 @@ import { ScenarioInputSchema } from "@/core/types";
 import { evaluateScenarioComparison } from "@/core/math";
 import { parseWhatIfOverridesFromQuestion, runRangeGuardAgent } from "./index";
 import { toWireChanges, toWireScenario, ToolDispatcher } from "./dispatcher";
-import { createModelProvider, ModelProvider, ModelSelectionError, selectToolsWithModel } from "./model";
+import { createModelProvider, ModelProvider, ModelSelectionError, READ_ONLY_TOOLS, selectToolsWithModel } from "./model";
 
 const cost = { gasQuote: "1", swapQuote: "0", otherQuote: "0", source: "user_assumption" };
 const scenario = ScenarioInputSchema.parse({ horizonDays: 7, shocksBps: [0], rebalanceTickLower: -196200, rebalanceTickUpper: -194000, feeYieldBpsPerDay: "5", cost: { rebalance: cost, exit: cost } });
@@ -13,6 +13,45 @@ const response = (output: unknown[]) => ({ status: "completed", output, usage: {
 const call = (name: string, args: unknown, id: string) => ({ type: "function_call", name, call_id: id, arguments: JSON.stringify(args) });
 
 describe("bounded model tool selection (mock provider, no live API)", () => {
+  it("reports an incomplete final response after three tools without claiming success", async () => {
+    const snapshot = await fixture();
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    let turns = 0;
+    const provider: ModelProvider = async () => {
+      turns++;
+      if (turns === 1) return response([call("get_position", { chainId: 8453, tokenId: "104218", mode: "synthetic_fixture" }, "p")]);
+      if (turns === 2) return response([call("calculate_risk", { snapshotId: snapshot.snapshotId }, "r"), call("compare_strategies", { snapshotId: snapshot.snapshotId, scenarioInput: toWireScenario(scenario) }, "c")]);
+      return { status: "incomplete", incomplete_details: { reason: "max_output_tokens", secret: "private-value" }, output: [], usage: { input_tokens: 100, output_tokens: 700 } };
+    };
+    try {
+      await expect(selectToolsWithModel({ snapshot, scenario, allowedChanges: {}, question: "Compare", provider })).rejects.toMatchObject({ reason: "Model response was incomplete (max_output_tokens).", trace: expect.arrayContaining([expect.objectContaining({ toolName: "compare_strategies" })]) });
+      const records = log.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(records).toContainEqual(expect.objectContaining({ event: "response_status_invalid", responseStatus: "incomplete", incompleteReason: "max_output_tokens", outputTokens: 700 }));
+      expect(records).toContainEqual(expect.objectContaining({ event: "validation_failed", stage: "response", tool: "none", path: "status", issueCode: "invalid_value" }));
+      expect(JSON.stringify(records)).not.toContain("private-value");
+    } finally { log.mockRestore(); }
+  });
+  it("redacts unknown provider response statuses and reasons", async () => {
+    const snapshot = await fixture();
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      await expect(selectToolsWithModel({ snapshot, scenario, allowedChanges: {}, question: "Compare", provider: async () => ({ status: "private-status", incomplete_details: { reason: "private-reason" }, output: [], usage: { input_tokens: 1, output_tokens: 1 } }) })).rejects.toThrow();
+      const records = log.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(records).toContainEqual(expect.objectContaining({ event: "response_status_invalid", responseStatus: "other", incompleteReason: "other" }));
+      expect(JSON.stringify(records)).not.toMatch(/private-status|private-reason/);
+    } finally { log.mockRestore(); }
+  });
+  it("keeps model tool object shapes aligned with wire arguments accepted by the dispatcher", async () => {
+    const snapshot = await fixture();
+    const comparison = READ_ONLY_TOOLS.find(tool => tool.name === "compare_strategies")!;
+    const whatIf = READ_ONLY_TOOLS.find(tool => tool.name === "run_what_if")!;
+    expect(Object.keys((comparison.parameters.properties.scenarioInput as { properties: Record<string, unknown> }).properties).sort()).toEqual(Object.keys(toWireScenario(scenario)).sort());
+    expect(Object.keys((whatIf.parameters.properties.changes as { properties: Record<string, unknown> }).properties).sort()).toEqual(Object.keys(toWireChanges({})).sort());
+    const dispatcher = new ToolDispatcher(snapshot, scenario, {});
+    await dispatcher.dispatch("get_position", { chainId: 8453, tokenId: "104218", mode: "synthetic_fixture" });
+    await expect(dispatcher.dispatch("compare_strategies", { snapshotId: snapshot.snapshotId, scenarioInput: toWireScenario(scenario) })).resolves.toBeDefined();
+    await expect(dispatcher.dispatch("compare_strategies", { snapshotId: snapshot.snapshotId, scenarioInput: { ...toWireScenario(scenario), horizonDays: 4000 } })).rejects.toThrow();
+  });
   it.each([
     ["provider_http", () => new Response(JSON.stringify({ error: { type: "rate_limit_error", code: "rate_limit_exceeded", message: "private response" } }), { status: 429 }), 429],
     ["incompatible_response", () => new Response("private invalid JSON", { status: 200 }), 200],
@@ -48,6 +87,54 @@ describe("bounded model tool selection (mock provider, no live API)", () => {
       const records = log.mock.calls.map(([line]) => JSON.parse(String(line)));
       expect(records).toContainEqual(expect.objectContaining({ event: "validation_failed", stage: "tool_arguments", tool: "get_position", path: "tokenId", issueCode: "invalid_type" }));
     } finally { log.mockRestore(); }
+  });
+  it("allows one schema correction without coercion and reports expected and actual types", async () => {
+    const snapshot = await fixture();
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    let turn = 0;
+    try {
+      const provider: ModelProvider = async ({ input }) => {
+        turn++;
+        if (turn === 1) return response([call("get_position", { chainId: "8453", tokenId: "104218", mode: "synthetic_fixture" }, "invalid")]);
+        if (turn === 2) {
+          const output = JSON.parse((input.at(-1) as { output: string }).output);
+          expect(output).toMatchObject({ error: "INVALID_TOOL_ARGUMENTS", issues: [{ path: "chainId", issueCode: "invalid_type", expected: "number", actual: "string" }] });
+          return response([call("get_position", { chainId: 8453, tokenId: "104218", mode: "synthetic_fixture" }, "corrected")]);
+        }
+        if (turn === 3) return response([call("calculate_risk", { snapshotId: snapshot.snapshotId }, "risk"), call("compare_strategies", { snapshotId: snapshot.snapshotId, scenarioInput: toWireScenario(scenario) }, "compare")]);
+        return response([{ type: "message", content: [] }]);
+      };
+      const { dispatcher } = await selectToolsWithModel({ snapshot, scenario, allowedChanges: {}, question: "Compare", provider });
+      expect(dispatcher.trace.map(item => item.providerCallId)).toEqual(["corrected", "risk", "compare"]);
+      const records = log.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(records).toContainEqual(expect.objectContaining({ event: "validation_failed", stage: "tool_arguments", tool: "get_position", path: "chainId", issueCode: "invalid_type", expected: "number", actual: "string" }));
+      expect(JSON.stringify(records)).not.toContain('"8453"');
+    } finally { log.mockRestore(); }
+  });
+  it("does not attempt a second correction when corrected arguments are invalid", async () => {
+    const snapshot = await fixture();
+    let turns = 0;
+    await expect(selectToolsWithModel({ snapshot, scenario, allowedChanges: {}, question: "Compare", provider: async () => { turns++; return response([call("get_position", { chainId: "bad", tokenId: "104218", mode: "synthetic_fixture" }, `call-${turns}`)]); } })).rejects.toThrow("tool_arguments failed validation at chainId");
+    expect(turns).toBe(2);
+  });
+  it("gives one sanitized correction for malformed JSON arguments", async () => {
+    const snapshot = await fixture();
+    let turns = 0;
+    await expect(selectToolsWithModel({ snapshot, scenario, allowedChanges: {}, question: "Compare", provider: async ({ input }) => {
+      turns++;
+      if (turns === 1) return response([{ type: "function_call", name: "get_position", call_id: "bad", arguments: "{private-not-json" }]);
+      const prior = JSON.parse((input.at(-1) as { output: string }).output);
+      expect(prior).toMatchObject({ error: "INVALID_TOOL_ARGUMENTS", issues: [{ issueCode: "invalid_json", actual: "string" }] });
+      expect(JSON.stringify(prior)).not.toContain("private-not-json");
+      return response([{ type: "message", content: [] }]);
+    } })).rejects.toThrow("did not correct");
+    expect(turns).toBe(2);
+  });
+  it("rejects a correction that switches tools", async () => {
+    const snapshot = await fixture();
+    let turns = 0;
+    await expect(selectToolsWithModel({ snapshot, scenario, allowedChanges: {}, question: "Compare", provider: async () => ++turns === 1 ? response([call("get_position", { chainId: "bad", tokenId: "104218", mode: "synthetic_fixture" }, "bad")]) : response([call("calculate_risk", { snapshotId: snapshot.snapshotId }, "wrong")]) })).rejects.toThrow("did not correct");
+    expect(turns).toBe(2);
   });
   it("returns both independent tool outputs in one continuation, including reasoning items", async () => {
     const snapshot = await fixture();
