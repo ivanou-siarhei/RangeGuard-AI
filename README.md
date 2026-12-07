@@ -1,74 +1,218 @@
-# RangeGuard AI
+<div align="center">
 
-RangeGuard is a work-in-progress, read-only Next.js demonstration. It supports explicitly selected synthetic fixtures and **verified live reads** of standard Base Uniswap v4 WETH/USDC ERC-20 positions without hooks. No wallet, signing, execution, swap quote or transaction preview is provided.
+# 🛡️ RangeGuard AI
 
-Live position reads use a finalized block and validate the chain, deployment code, PositionManager and StateView PoolManager addresses, position ownership, pool key, tick range, token metadata, pool state and independent liquidity reads. The block hash is checked again after reading. Any required read failure returns an error; fixtures are never substituted. Accrued fees are derived using pinned `getPositionInfo` and `getFeeGrowthInside` reads with uint256 wraparound and Q128 floor rounding; if the read or calculation fails, fees remain `null`. Live scenario and agent requests require the selected block number and hash and re-read protocol state at that finalized block, rather than trusting submitted financial fields. RPC historical state availability is required.
+### Know when moving your liquidity range is worth the cost.
 
-Synthetic scenarios use raw-unit liquidity math and an explicit token ledger for principal, known accrued fees, costs, swap, mint and leftovers. The swap is an **idealized exchange at the starting pool price**, not a live or executable quote; the fixed swap cost is an assumption. Costs are paid once in the quote token before the swap, rounded up to a raw unit, even when no swap is needed. If the position lacks sufficient quote-token inventory, the comparison returns `INSUFFICIENT_DATA` rather than inventing funding or converting EXIT assets. EXIT holds the withdrawn tokens and earns no future LP fees.
+**Explainable, read-only decision support for Uniswap v4 liquidity providers.**
 
-Unknown fees remain `null`: an all-in comparison returns no scenario rows or break-even result. A user may explicitly choose a **principal-only illustration**, which excludes all existing fee claims consistently and is not an all-in wealth comparison. Future fee yield, horizon, costs, price paths and relative fee efficiency `k` are assumptions; `k` defaults to 1 and is never inferred from range width. Known-fee fixture reports show conditional break-even by price shock, not a forecast or profitability guarantee. Unknown-fee principal-only reports retain `INSUFFICIENT_DATA`.
+[**🌐 Live Demo**](https://range-guard-ai.vercel.app/) · [**💻 Source Code**](https://github.com/ivanou-siarhei/RangeGuard-AI) · [**📚 Uniswap v4 Docs**](https://docs.uniswap.org/contracts/v4/overview)
 
-An optional server-side Responses tool loop supports OpenAI, OpenRouter, Groq and TokenRouter on synthetic fixtures and pinned live snapshots. Set `OPENAI_BASE_URL=https://api.tokenrouter.com/v1` explicitly for TokenRouter; legacy `BASE_URL` is supported, and other configured base URLs are rejected. Without either base URL, keys beginning `sk-or-` are sent only to OpenRouter, `gsk_` only to Groq, and other supported `sk-` keys only to OpenAI, using fixed Responses endpoints. Model identifiers are validated; arbitrary endpoints and redirects are not used. Groq does not support the `store` parameter, so it is omitted for that provider; the application sends the conversation on each request. An independent dispatcher validates the selected fixture, scenario, authorized what-if changes and per-run IDs; limits apply to tool calls, iterations, context/response size and runtime. Output tokens are capped per request; cumulative provider-reported input and output token usage is checked after each response, so a response can cross the cumulative input threshold before processing stops. The application discards model prose and generates financial values and explanations from deterministic code. The trace exposes each completed call's inputs and deterministic output. Without a key, or on provider or validation failure, the UI labels the deterministic fallback and any completed model calls. Calls are initiated by a user action; a configured provider may charge for them. A real TokenRouter test succeeded using the catalogued free DeepSeek model and four distinct tool calls; OpenRouter and Groq attempts returned 429 and 403 respectively. What-if language recognition is limited to supported deterministic patterns; verify the applied assumptions.
+![Next.js](https://img.shields.io/badge/Next.js-16-black?logo=nextdotjs) ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white) ![Network](https://img.shields.io/badge/Network-Base-0052FF) ![Protocol](https://img.shields.io/badge/Protocol-Uniswap%20v4-FF007A) ![Access](https://img.shields.io/badge/Access-Read--only-159B87)
 
-Model selection has a 75-second total deadline for TokenRouter and 30 seconds for other providers, with zero automatic retries; individual requests are bounded by the remaining run budget. `Model request timed out.` means the application deadline fired, not that Vercel or an SDK timed out. The model may request risk and comparison together after selecting the position, saving one continuation when it does so; each call is still independently validated and executed, and both outputs are returned in the continuation. Only this independent pair is accepted together. Server JSON timing events share a run ID across the API route, model requests, tools and continuations. They contain durations, counts and sizes, not prompts, financial payloads, headers or credentials. Route timing also includes live snapshot and optional persistence work, which is outside the model budget. A function platform limit could still terminate a request independently; check platform logs before changing it.
+*Built for ETHGlobal Agentic Markets 2026 · Continuity Track*
 
-Schema failures log only the validation stage, allowed tool name, allowlisted field path and Zod issue code; unknown path components are redacted. Model text is intentionally discarded, so explanations are deterministic templates and may look similar for different questions. Check the displayed applied overrides; unsupported natural-language formulations may not be recognized. Recognized question horizons outside 1–365 days are rejected rather than ignored; other supported horizons can be entered in the scenario controls.
+</div>
 
-Schema diagnostics also include expected and actual types, never field values. For invalid tool arguments, the agent may return one sanitized correction request to the model; the corrected call must target the same tool and pass the same validation and authorization checks. If correction fails, the deterministic fallback remains in effect. The JSON tool schemas describe object structure and types, while the independent dispatcher additionally enforces numeric ranges, decimal formats, identifiers and authorized scenarios.
+---
 
-If the provider response `status` fails validation, `response_status_invalid` logs only an allowlisted status, an allowlisted incomplete reason and a valid output token count when available. An incomplete response still uses the deterministic fallback. The model is asked for a short final acknowledgement because its free-form prose is discarded; this does not guarantee completion or reveal the cause of an earlier failure.
+## Why RangeGuard?
 
-Model request logs distinguish provider HTTP errors, transport errors, Zod failures and incompatible responses. HTTP status is recorded when received; provider error type and code are restricted to a small allowlist, with other values redacted. For an opt-in three-stage TokenRouter check on the configured catalogued free model, run `$env:RANGEGUARD_TOKENROUTER_STAGES='1'; pnpm exec vitest run src/agent/tokenrouter.stages.integration.test.ts --disableConsoleIntercept` and clear the flag. This sends real requests for a plain response, a function call and a continuation, and reports status and timings only. Verify provider pricing before running it.
+A concentrated-liquidity position can approach or leave its price range. Rebalancing may restore fee-earning exposure, but it also changes token inventory and introduces gas, swap and execution costs.
 
-To check direct OpenAI account access, a minimal Responses request and the full four-tool flow, configure a direct OpenAI key and model with both `OPENAI_BASE_URL` and `BASE_URL` unset, then run `$env:RANGEGUARD_OPENAI_LIVE_TEST='1'; pnpm exec vitest run src/agent/openai.integration.test.ts --disableConsoleIntercept` and clear the flag. These are real billable API requests; the test prints status and elapsed time, not credentials. The model-access check and mock tests cannot establish production account access or production latency.
+**RangeGuard asks a different question:** *What would need to be true for rebalancing to be worth those costs?*
 
-For supported what-if phrases, a stated total strategy cost is stored as the assumed `other` cost, with gas and swap set to zero solely to avoid double counting; the actual breakdown is unknown. A gas-only request changes only gas, and an explicitly zero cost for one strategy leaves the other strategy's costs unchanged. Signed percentage shocks preserve their sign. When no changes are applied to a what-if question, the explanation says so. Some unsupported numeric forms in cost, yield and horizon requests produce `INVALID_INPUT` rather than being partially applied; use plain decimal inputs and check the displayed assumptions. Other natural-language expressions can still be unrecognized; use the scenario inputs when in doubt.
+Instead of predicting prices or promising returns, RangeGuard compares three possible decisions under the **same starting position and explicit assumptions**:
 
-Break-even uses `Delta(y) = A + yB`, where `A = W_R(0) - W_H(0)` and `B = H/10000 * (k * V0_R * phi_R - V0_H * phi_H)`. It distinguishes `ABOVE_THRESHOLD`, `BELOW_THRESHOLD`, `ALWAYS`, `NEVER` and `TIE`, including ties at boundaries. Classification treats `|A| <= 1e-12` quote units and `|B| <= 1e-18` quote units per bps/day as zero; the zero-coefficient convention is part of the model. Finite thresholds are rechecked against the quote tolerance. Non-finite cases have `null` thresholds, and the chart draws separate points only for finite thresholds within its display scale; larger values remain in the text. Annualization is simple APR (`bps/day * 365 / 100`), without compounding. Pool-wide fee metrics are not used as a position-yield benchmark.
+| Strategy | What it models |
+| --- | --- |
+| **HOLD** | Keep the current Uniswap v4 liquidity position and its existing range. |
+| **REBALANCE** | Remove liquidity, model an exchange, and deploy funds into a new range, accounting for assumed costs and leftover tokens. |
+| **EXIT_TO_TOKENS** | Withdraw liquidity and hold the resulting tokens without future LP-fee income. |
 
-## Run
+The result is a **conditional, auditable comparison** — not a trading signal.
 
-Requires Node.js and pnpm. Run `pnpm install --frozen-lockfile`, then `pnpm test`, `pnpm typecheck`, `pnpm build`, or `pnpm dev`. Fixture mode requires no RPC, database or LLM credentials. Configure server-only `AI_API_KEY` and `AI_MODEL`, or `OPENAI_API_KEY` and `OPENAI_MODEL`, in `.env.local` or `.env`; when `AI_API_KEY` is present the matching `AI_MODEL` is used instead of the OpenAI pair. TokenRouter also requires `OPENAI_BASE_URL=https://api.tokenrouter.com/v1` (or legacy `BASE_URL`); `OPENAI_BASE_URL` takes precedence. For the suggested `deepseek/deepseek-v3.2`, verify provider pricing before use. The model defaults to `gpt-4.1-mini` only for an OpenAI-style configuration without a custom base URL; configure the correct model ID for TokenRouter. Never expose the key to browser code or share it in chat. Live mode uses `BASE_RPC_URL` if set, otherwise `https://mainnet.base.org`; it never falls back to a fixture. `DATABASE_URL` is optional. Existing databases require a migration to allow null fixture block fields before enabling persistence. See `.env.example`.
+## ✨ Features
 
-Use **Check Base RPC** (or `GET /api/rpc`) to check the configured server-side endpoint's chain ID and finalized block metadata. The response identifies the failed stage without returning the RPC URL or provider error. A successful check does not verify position reads, historical state, accrued fees or RPC availability in a different deployment. It does not trigger a mode change. Fixture selection and local scenario calculations do not call RPC or the position/scenario APIs; switching back restores the last selected fixture. A failed position load retains and labels the previously selected snapshot.
+- **Verified live position reads.** Load a supported Uniswap v4 PositionManager `tokenId` on **Base (chain ID 8453)** without connecting a wallet. Protocol data is read at a pinned block, with provenance shown in the UI.
+- **Liquidity math and token accounting.** Inspect the current range, price, principal amounts, token composition, accrued fees when verifiable, and modeled token leftovers.
+- **Three-strategy scenario comparison.** Explore HOLD, REBALANCE and EXIT_TO_TOKENS under price shocks, assumed fee yield, horizon, relative fee efficiency and execution costs.
+- **Break-even analysis.** Calculate the fee-yield conditions under which REBALANCE would outperform HOLD in each scenario, including no-threshold and tie cases.
+- **AI-selected read-only tools.** A bounded agent can select financial tools and generate a tool-grounded run; the **financial results and final numerical explanation remain deterministic**.
+- **Explicit demo and fallback modes.** Synthetic fixtures are labeled; the app does not silently substitute fixtures for missing live data. When the LLM is unavailable, the deterministic explanation remains available.
+- **JSON-friendly traceability.** Calculations expose assumptions, run IDs and tool traces so users can inspect how a result was produced.
 
-## Integration and submission materials
+> **Safety by design:** No wallet connection, private keys, custody, transaction signing or autonomous trading. All forecasts, future fee yields and swap costs are *assumptions*, not observed future outcomes.
 
-- The pinned Uniswap v4 PositionManager and StateView reads, ABI fragments and deployment checks are in [`src/adapter/live.ts`](src/adapter/live.ts); fixture selection is in [`src/adapter/index.ts`](src/adapter/index.ts).
-- Deterministic position math and strategy accounting are in [`src/core/math.ts`](src/core/math.ts) and [`src/core/ledger.ts`](src/core/ledger.ts). The read-only model tool dispatcher is in [`src/agent/dispatcher.ts`](src/agent/dispatcher.ts).
-- Developer feedback is in [`FEEDBACK.md`](FEEDBACK.md); [`DEMO.md`](DEMO.md) contains a recording plan and submission checklist. Neither a video nor a feedback-form submission has been completed by this documentation.
-- [`OPENAI_AUDIT.md`](OPENAI_AUDIT.md) documents the separate opt-in OpenAI integration test and manual Vercel checks. A successful TokenRouter test does not verify OpenAI.
-- The project existed before the 3 December 2026 event start. Track choice, the precise boundary between pre-existing and event work, public repository status and event eligibility must be confirmed; do not describe the project as starting from scratch during the event.
+## 🖥️ Screenshots
 
-The OpenRouter end-to-end test is opt-in and accepts only a key with a `:free` model identifier. It uses a synthetic fixture and disables database persistence. In PowerShell, run `$env:RANGEGUARD_LLM_LIVE_TEST='1'; pnpm exec vitest run src/agent/openrouter.integration.test.ts`, then remove the variable with `Remove-Item Env:RANGEGUARD_LLM_LIVE_TEST`. This sends real requests to OpenRouter and may fail if the chosen free model is rate limited; it does not switch models or read live positions.
+**Agent analysis with tool-grounded execution**
 
-The opt-in Groq integration test also uses a synthetic fixture and disables persistence. Confirm that the account is on the free tier before running it: set `RANGEGUARD_GROQ_LIVE_TEST=1` and `RANGEGUARD_GROQ_FREE_TIER_CONFIRMED=1`, then run `pnpm exec vitest run src/agent/groq.integration.test.ts`. The confirmation flag is an operator assertion, not an automatic billing check. Clear both variables afterward.
+<p align="center">
+  <img src="docs/images/agent-analysis.webp" width="800" alt="RangeGuard AI showing a successful llm_tool_grounded run with three AI-selected read-only tool calls and deterministic financial explanation" />
+</p>
 
-For the recorded TokenRouter integration, set `RANGEGUARD_TOKENROUTER_LIVE_TEST=1` and run `pnpm exec vitest run src/agent/tokenrouter.integration.test.ts`, then clear the variable. The test only accepts the configured `deepseek/deepseek-v4.1-flash-1017-free` model and TokenRouter endpoint; it sends real model requests using a synthetic fixture and disables database persistence. Check the provider's current model availability and pricing before running it.
+<details>
+<summary><strong>View full financial-analysis dashboard</strong></summary>
+<br />
+<img src="docs/images/dashboard-overview.webp" alt="RangeGuard AI break-even chart, verified live position, scenarios and strategy comparison" width="900" />
+</details>
 
-OpenRouter's [Responses tool-calling documentation](https://openrouter.ai/docs/api_reference/responses/tool-calling) describes the client-executed function-call protocol; its [free-model documentation](https://openrouter.ai/collections/free-models/) notes that free usage is rate limited.
-Groq documents its [Responses API](https://console.groq.com/docs/responses-api), including currently unsupported parameters, and its [API error codes](https://console.groq.com/docs/errors).
+*Screenshots show a particular run and its assumptions; live prices and outputs will change.*
 
-The position API uses `synthetic_fixture` and `verified_live`. Synthetic snapshots have null block number and timestamp. Live support is deliberately limited to the actual Base WETH and USDC contracts, static fee, no hooks and nonzero liquidity. `fixtures/base-weth-usdc-snapshots.json` is legacy input and is not used by the fixture adapter.
+## 🚀 Try it
 
-## Live verification
+1. Open **[RangeGuard AI](https://range-guard-ai.vercel.app/)**.
+2. Select **Synthetic Fixture** to explore the interface without RPC credentials, or choose **Verified Live** and enter a supported Base Uniswap v4 PositionManager **token ID**. This is **not** a wallet address or a Revert Finance position URL.
+3. Inspect the snapshot: token pair, range, current price, balances, fees and block reference.
+4. Change the price shocks, time horizon, assumed fee yield, relative efficiency multiplier (`k`), target range or costs.
+5. Compare the strategy table and the **conditional break-even** chart.
+6. Ask the read-only agent a what-if question, for example:
 
-A real public position, Base token ID **3261515**, was checked at block **64240270**, hash `0xf093f9e4aaf65a552c6bd593001d1eabab334136e9d937795a6316ab61f41272`. Its pool ID was `0x90333bb05c258fe0dddb2840ef66f1a05165aa7dac6815d24e807cc6ebd943a0`; PositionManager liquidity agreed with StateView, two independent RPC providers agreed, and the principal amounts matched the official v4 SDK 2.4.7 and sdk-core 7.22.0 at that block: 6971802402473207 raw WETH and 15032630 raw USDC (burn rounding). For reproduction, the vector has sqrtPriceX96 `3230209969646171222445789`, current tick `-202161`, ticks `[-202500, -201900]`, and position liquidity `21932717460512`. The test checks this recorded SDK vector; the SDK is not installed as a project dependency. The position may later change or be closed; this is not a guarantee of current balances. The discovery event was [Base transaction 0xeab16b...99648](https://basescan.org/tx/0xeab16b4e0786d8c7f8b3d684af76cca0f2ec340fad394158f8a18785e0b99648).
+   > For the -10% ETH price scenario, compare HOLD and REBALANCE using the current assumptions.
 
-To repeat the opt-in historical integration test in PowerShell:
+7. Check the execution label: **`llm_tool_grounded`** indicates AI-selected tools; **`deterministic_templated_core`** indicates the non-LLM fallback.
 
-```powershell
-$env:RANGEGUARD_LIVE_TEST = "1"
-pnpm exec vitest run src/adapter/live.integration.test.ts
-Remove-Item Env:RANGEGUARD_LIVE_TEST
+**Supported live position scope:** standard static-fee Base **WETH/USDC** Uniswap v4 positions with no hooks, subject to on-chain validation. Other pairs, protocols, chains or unsupported configurations are deliberately rejected rather than approximated. Support can evolve; rely on the current application's validation messages.
+
+## 🧠 How the analysis works
+
+```text
+User-selected Uniswap v4 position
+               │
+               ▼
+      Verified Base RPC snapshot ──→ provenance / pinned block
+               │
+               ▼
+    Deterministic liquidity & fee math
+               │
+               ▼
+     Scenario / cost / inventory engine
+               │
+               ▼
+    HOLD · REBALANCE · EXIT_TO_TOKENS
+               │
+               ▼
+      Conditional break-even solver
+               │
+               ├──→ dashboard and structured report
+               │
+               └──→ read-only AI tool selection
+                            │
+                            ▼
+                   grounded tool trace
+                   + deterministic explanation
 ```
 
-The test requires two external RPCs with historical state and compares their results with the recorded SDK vector. It is skipped by the offline test run; an RPC block-number response alone is not an integration test. Contract and ABI references: [official v4 deployments](https://developers.uniswap.org/docs/protocols/v4/deployments), [position fetching guide](https://developers.uniswap.org/docs/sdks/v4/guides/managing-liquidity/position-fetching), [PositionInfo library](https://github.com/Uniswap/v4-periphery/blob/main/src/libraries/PositionInfoLibrary.sol) and [StateView interface](https://github.com/Uniswap/v4-periphery/blob/main/src/interfaces/IStateView.sol).
+### Break-even, not a price prediction
 
-For requested position `3263046`, two RPCs agreed at Base block `65974178`, hash `0xe092d55ffbf7d0ed5f4f7d2f86dcf8039b8f934026902d1044d9f049824787f2`. Raw principal was 12495457766474070826 WETH and 7989567124 USDC; raw accrued fees were 8303447139929419 WETH and 9951377 USDC. These are historical raw units at that block, not current balances. The position principal and pool ID also matched an independent v4 SDK 2.4.7 / sdk-core 7.22.0 calculation. The fee calculation follows the [Uniswap v4 fee guide](https://developers.uniswap.org/docs/protocols/v4/guides/managing-liquidity/calculate-fees); the two-RPC check is not an independent SDK or simulated-collection verification of fees.
+For an assumed future fee yield `y` (in basis points per day), the model expresses the difference between REBALANCE and HOLD as:
 
-The offline economic tests include eleven recorded burn-amount vectors across eight tick ranges and four mint-amount vectors generated with v4 SDK 2.4.7, v3 SDK 3.31.11 and sdk-core 7.22.0. Burn amounts round down and mint requirements round up to raw units. The tests cover token conservation, both swap directions, leftovers, fee handling, quote-token costs, reversed token order, break-even signs and boundaries, threshold recomputation and scenario changes. Ledger entries and threshold strings rounded to at most 100 significant digits are available in the scenario JSON; the UI rounds values further for display.
+```text
+Δ(y) = W_REBALANCE(y) − W_HOLD(y) = A + y × B
+```
 
-## Remaining work
+When a finite threshold exists, `y* = -A / B`. The solver also handles cases in which one strategy dominates for all non-negative yields or the modeled outcomes are equal. A displayed **simple APR** is only an annualized scenario threshold, **not an attainable or predicted return**. Especially large thresholds indicate that the modeled change is difficult to justify by fees under those assumptions.
 
-G0 fixture checks, the G1 pinned-read integration, G2 accounting tests and G3 conditional break-even checks have been exercised. G4's real model tool-calling check passed through the fixture API using TokenRouter; provider availability can change. An isolated copy of the current working tree passed frozen-lockfile installation, offline fixture tests, typecheck, build and a local HTTP smoke check without credentials; it included uncommitted changes and was not a clean Git checkout. Live scenario and agent requests revalidate the selected finalized block; unknown fees still block all-in analysis unless principal-only is selected. The recording, public-repository verification, feedback-form submission and track eligibility are outstanding; see [DEMO.md](DEMO.md). `SPEC1.md` is the governing v0.3 specification; the older `SPEC.md` is superseded.
+The scenario engine uses an explicitly simplified price path and an **idealized swap** at the modeled reference price. It is not a live swap quotation or an executable rebalance plan.
+
+## 🧰 Technology
+
+| Layer | Technologies / role |
+| --- | --- |
+| Frontend | Next.js, React, TypeScript, existing Tailwind-based styling |
+| Blockchain | Base RPC, `viem`, Uniswap v4 `PositionManager` and `StateView` |
+| Financial core | TypeScript, `BigInt` / Q96 fixed-point math, `decimal.js` |
+| AI orchestration | Bounded read-only tool calling, Zod validation, OpenAI-compatible provider interface, deterministic fallback |
+| Testing | Vitest, financial invariants and integration tests |
+| Deployment | Vercel |
+
+The project can use a compatible LLM gateway (for example **DeepSeek via TokenRouter**) when configured. API credentials are server-side only.
+
+## 💻 Run locally
+
+**Prerequisites:** Node.js, `pnpm`; an RPC endpoint is recommended for live-position analysis. Fixture mode does not require an API key, database or external LLM.
+
+```bash
+git clone https://github.com/ivanou-siarhei/RangeGuard-AI.git
+cd RangeGuard-AI
+pnpm install
+pnpm dev
+```
+
+Open <http://localhost:3000>.
+
+### Environment variables
+
+Create `.env.local` in the project root (or configure these variables in Vercel). The example below describes the intended integration; **confirm exact variable names against the current agent code and `.env.example` before deploying**.
+
+```dotenv
+# Optional RPC for live Base reads
+BASE_RPC_URL=https://mainnet.base.org
+
+# Optional LLM; without it the app should use the deterministic fallback
+OPENAI_API_KEY=your_provider_api_key
+OPENAI_MODEL=your_supported_model_id
+# For OpenAI-compatible gateways such as TokenRouter:
+OPENAI_BASE_URL=https://api.tokenrouter.com/v1
+
+# Optional persistence, not required for fixture mode
+# DATABASE_URL=postgresql://...
+```
+
+Never commit `.env` or `.env.local`, and never expose provider keys through `NEXT_PUBLIC_*` variables. If a hosted agent is enabled, protect the paid endpoint with suitable limits.
+
+### Checks
+
+```bash
+pnpm test
+pnpm typecheck
+pnpm build
+```
+
+Some live integration checks may be opt-in and require a compatible historical RPC. Do not equate passing mocked or fixture tests with verification of the deployed app against a live provider.
+
+## 📁 Repository map
+
+```text
+src/
+  app/         Next.js UI and API routes
+  adapter/     Uniswap v4 RPC adapter and fixture boundaries
+  core/        Deterministic liquidity math, accounting and scenarios
+  agent/       Read-only tools, tool-call handling and fallback
+  server/      Shared server validation and errors
+  db/          Optional persistence
+fixtures/      Reproducible test/demo inputs
+FEEDBACK.md    Notes on Uniswap developer experience
+SPEC.md        Project specification (verify the governing version)
+```
+
+## 🔎 Known limitations
+
+- Designed for **one position at a time**, not background monitoring, wallet discovery, notifications or automatic rebalance execution.
+- Live support is intentionally restricted to validated configurations; for example, a Base cbBTC/USDC NFT may be a valid Uniswap v4 position but still fall outside the supported allowlist.
+- Future trading fees, future prices, gas and swap costs are hypothetical inputs or estimates. The application cannot guarantee which strategy will perform best.
+- AI selection and result generation are separate: the LLM **selects tools**, while the numerical financial report is produced by deterministic code. Some requests may fall back when a model provider or validation fails.
+- Contract reads, accrued-fee accounting and SDK parity should be independently checked when extending the app to new pools or deploying it for production financial use.
+
+## 🏁 ETHGlobal Agentic Markets — Continuity Track
+
+RangeGuard AI **was started before** the December 2026 hackathon. The project is prepared for the **Continuity Track**, rather than being presented as a from-scratch build.
+
+The initial project already included the read-only decision-support concept, interface, Uniswap data adapter and mathematical scenario engine. Work during Agentic Markets focused on improving verified live-data analysis and fee handling, connecting scenarios to real snapshots, enabling AI-selected read-only tools, testing provider compatibility, and deploying a public demo.
+
+For technical decisions and sponsor feedback, see [`FEEDBACK.md`](FEEDBACK.md) and the project specification. Git commit timestamps and release artifacts should be used to establish the exact boundary of pre-event versus event-time work.
+
+## ⚠️ Disclaimer
+
+RangeGuard AI is an **experimental research and decision-support application**, not financial advice or an investment recommendation. Its results are conditional on model inputs, simplifications and data availability. Always verify calculations and transactions independently before acting on them.
+
+---
+
+<div align="center">
+
+**Don't just watch your range. Understand the trade-offs.**
+
+[Open RangeGuard AI](https://range-guard-ai.vercel.app/) · [View the code](https://github.com/ivanou-siarhei/RangeGuard-AI) · [Uniswap v4 documentation](https://docs.uniswap.org/contracts/v4/overview)
+
+</div>
